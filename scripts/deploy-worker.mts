@@ -726,7 +726,7 @@ export function classifyPromotionRecovery(
 const WORKER_NAME = 'kohsweb-worker'
 const REPOSITORY = 'koh110/kohsweb'
 const RELEASE_HOSTNAME = 'koh.dev'
-const RELEASE_PULL_REQUEST_NUMBER = 10
+const RELEASE_PULL_REQUEST_NUMBER = 11
 const WRANGLER_VERSION = '4.165.0'
 const MAX_CHILD_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_CHILD_TIMEOUT_MS = 5 * 60 * 1000
@@ -2252,7 +2252,7 @@ function parseReleaseInputs(mode: ReleaseMode): {
     }
     if (process.env.KOH_RELEASE_PR !== undefined) {
       throw new Error(
-        'Production release derives authorized PR #10 from the exact source commit; KOH_RELEASE_PR must not be set'
+        'Production release derives authorized PR #11 from the exact source commit; KOH_RELEASE_PR must not be set'
       )
     }
     inputs.apiToken = process.env.CLOUDFLARE_API_TOKEN
