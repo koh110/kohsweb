@@ -143,7 +143,7 @@ test('GitHub Actions validates pull requests and uses the guarded merged-release
   )
   assert.match(
     workflow,
-    /pull-requests: read # Read-only association lookup for authorized PR #10/
+    /pull-requests: read # Read-only association lookup for authorized PR #11/
   )
   assert.match(workflow, /Publish sanitized release outcome/)
   assert.match(workflow, /KOH_RELEASE_SHA:\s*\$\{\{\s*github\.sha\s*\}\}/)
@@ -202,25 +202,25 @@ test('pull-request guard requires the exact open unmerged Draft PR and head', ()
   requireFunction('parsePullRequest')
   const sha = 'a'.repeat(40)
   const pullRequest = {
-    number: 10,
+    number: 11,
     draft: true,
     state: 'open',
     merged_at: null,
     base: { ref: 'main', repo: { full_name: 'koh110/kohsweb' } },
     head: {
-      ref: 'fix/worker-preview-exposure-guard',
+      ref: 'fix/worker-exposure-baseline',
       sha,
       repo: { full_name: 'koh110/kohsweb' }
     }
   }
-  assert.equal(deployment.parsePullRequest(pullRequest, sha, 10).headSha, sha)
+  assert.equal(deployment.parsePullRequest(pullRequest, sha, 11).headSha, sha)
   assert.throws(
-    () => deployment.parsePullRequest({ ...pullRequest, number: 8 }, sha, 10),
+    () => deployment.parsePullRequest({ ...pullRequest, number: 8 }, sha, 11),
     /Draft|requested/i
   )
   assert.throws(
     () =>
-      deployment.parsePullRequest({ ...pullRequest, draft: false }, sha, 10),
+      deployment.parsePullRequest({ ...pullRequest, draft: false }, sha, 11),
     /Draft/i
   )
   assert.throws(
@@ -247,14 +247,14 @@ test('merged release guard derives one exact same-repository main PR from the re
   requireFunction('parseMergedPullRequest')
   const releaseSha = 'b'.repeat(40)
   const pullRequest = {
-    number: 10,
+    number: 11,
     draft: false,
     state: 'closed',
     merged_at: '2026-11-28T00:00:00Z',
     merge_commit_sha: releaseSha,
     base: { ref: 'main', repo: { full_name: 'koh110/kohsweb' } },
     head: {
-      ref: 'fix/worker-preview-exposure-guard',
+      ref: 'fix/worker-exposure-baseline',
       sha: 'a'.repeat(40),
       repo: { full_name: 'koh110/kohsweb' }
     }
@@ -262,8 +262,8 @@ test('merged release guard derives one exact same-repository main PR from the re
   assert.deepEqual(
     deployment.parseMergedPullRequest([pullRequest], releaseSha),
     {
-      number: 10,
-      headRef: 'fix/worker-preview-exposure-guard',
+      number: 11,
+      headRef: 'fix/worker-exposure-baseline',
       headSha: 'a'.repeat(40),
       baseRef: 'main',
       mergeCommitSha: releaseSha
@@ -271,7 +271,7 @@ test('merged release guard derives one exact same-repository main PR from the re
   )
   assert.throws(
     () => deployment.parseMergedPullRequest([], releaseSha),
-    /PR #10/i
+    /PR #11/i
   )
   assert.throws(
     () =>
@@ -279,7 +279,7 @@ test('merged release guard derives one exact same-repository main PR from the re
         [{ ...pullRequest, merged_at: null }],
         releaseSha
       ),
-    /PR #10/i
+    /PR #11/i
   )
   assert.throws(
     () =>
@@ -292,7 +292,7 @@ test('merged release guard derives one exact same-repository main PR from the re
         ],
         releaseSha
       ),
-    /PR #10/i
+    /PR #11/i
   )
   assert.throws(
     () =>
@@ -308,14 +308,14 @@ test('merged release guard derives one exact same-repository main PR from the re
         ],
         releaseSha
       ),
-    /PR #10/i
+    /PR #11/i
   )
   assert.equal(
     deployment.parseMergedPullRequest(
       [pullRequest, { ...pullRequest, number: 8 }],
       releaseSha
     ).number,
-    10
+    11
   )
   assert.throws(
     () =>
@@ -323,14 +323,14 @@ test('merged release guard derives one exact same-repository main PR from the re
         [{ ...pullRequest, number: 8 }],
         releaseSha
       ),
-    /PR #10/i
+    /PR #11/i
   )
 })
 
-test('pre-deploy eligibility safely skips every commit except the exact merged PR #10', () => {
+test('pre-deploy eligibility safely skips every commit except the exact merged PR #11', () => {
   const releaseSha = 'd'.repeat(40)
   const pullRequest = {
-    number: 10,
+    number: 11,
     state: 'closed',
     merged_at: '2026-11-28T00:00:00Z',
     merge_commit_sha: releaseSha,
@@ -382,7 +382,7 @@ test('eligibility CLI emits one workflow boolean and skips a direct main push', 
   ).pathname
   const releaseSha = 'f'.repeat(40)
   const pullRequest = {
-    number: 10,
+    number: 11,
     state: 'closed',
     merged_at: '2026-11-28T00:00:00Z',
     merge_commit_sha: releaseSha,
@@ -468,17 +468,21 @@ test('release account must match the independently read-back target', () => {
   )
 })
 
-test('release wrapper pins the authorized PR number to #10', () => {
+test('release wrapper pins the authorized PR number to #11', () => {
   requireFunction('parseReleasePullRequestNumber')
-  assert.equal(deployment.parseReleasePullRequestNumber(undefined), 10)
-  assert.equal(deployment.parseReleasePullRequestNumber('10'), 10)
+  assert.equal(deployment.parseReleasePullRequestNumber(undefined), 11)
+  assert.equal(deployment.parseReleasePullRequestNumber('11'), 11)
+  assert.throws(
+    () => deployment.parseReleasePullRequestNumber('10'),
+    /pinned to pull request #11/i
+  )
   assert.throws(
     () => deployment.parseReleasePullRequestNumber('8'),
-    /pinned to pull request #10/i
+    /pinned to pull request #11/i
   )
   assert.throws(
     () => deployment.parseReleasePullRequestNumber('07'),
-    /pinned to pull request #10/i
+    /pinned to pull request #11/i
   )
 })
 
@@ -799,7 +803,7 @@ test('Worker build environment excludes deployment and GitHub credentials', () =
         LANG: 'C.UTF-8',
         CLOUDFLARE_API_TOKEN: 'token-should-not-propagate',
         GH_TOKEN: 'github-token-should-not-propagate',
-        KOH_RELEASE_PR: '10'
+        KOH_RELEASE_PR: '11'
       }
     })
     assert.equal(env.PATH, '/usr/bin')
