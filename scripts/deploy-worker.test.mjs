@@ -642,6 +642,47 @@ test('live Worker exposure uses Wrangler API and disables public Version URLs', 
   )
 })
 
+test('post-disable exposure state is the baseline for promotion checks', () => {
+  requireFunction('capturePostDisableWorkerExposure')
+  requireFunction('verifyWorkerExposureAfterUpload')
+  requireFunction('assertWorkerExposureMatches')
+
+  const before = { workersDev: false, previewsEnabled: true }
+  const afterDisable = { workersDev: false, previewsEnabled: false }
+  const baseline = deployment.verifyWorkerExposureAfterUpload(
+    before,
+    afterDisable,
+    afterDisable
+  )
+
+  assert.deepEqual(baseline, afterDisable)
+  assert.notDeepEqual(baseline, before)
+  assert.doesNotThrow(() =>
+    deployment.assertWorkerExposureMatches(baseline, afterDisable)
+  )
+  assert.throws(
+    () =>
+      deployment.verifyWorkerExposureAfterUpload(before, afterDisable, before),
+    /Worker exposure changed after upload/i
+  )
+  assert.throws(
+    () =>
+      deployment.capturePostDisableWorkerExposure(before, {
+        workersDev: true,
+        previewsEnabled: false
+      }),
+    /workers\.dev/i
+  )
+  assert.throws(
+    () =>
+      deployment.capturePostDisableWorkerExposure(before, {
+        workersDev: false,
+        previewsEnabled: true
+      }),
+    /remained enabled/i
+  )
+})
+
 test('production routing read-back binds koh.dev to the expected Worker and zone', async () => {
   requireFunction('parseWorkerRoutingState')
   requireFunction('readWorkerRoutingState')
