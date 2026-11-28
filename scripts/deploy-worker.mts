@@ -1975,6 +1975,40 @@ export async function ensureWorkerPreviewUrlsDisabled(
   return { workersDev: after.workersDev, previewsEnabled: false }
 }
 
+export function capturePostDisableWorkerExposure(
+  before: { workersDev: boolean; previewsEnabled: boolean },
+  after: { workersDev: boolean; previewsEnabled: boolean }
+): { workersDev: boolean; previewsEnabled: false } {
+  if (after.workersDev !== before.workersDev)
+    throw new Error('workers.dev exposure changed while disabling Version URLs')
+  if (after.previewsEnabled)
+    throw new Error('Worker preview URLs remained enabled after disablement')
+  return { workersDev: after.workersDev, previewsEnabled: false }
+}
+
+export function assertWorkerExposureMatches(
+  expected: { workersDev: boolean; previewsEnabled: boolean },
+  actual: { workersDev: boolean; previewsEnabled: boolean },
+  phase = 'after upload'
+): void {
+  if (
+    expected.workersDev !== actual.workersDev ||
+    expected.previewsEnabled !== actual.previewsEnabled
+  ) {
+    throw new Error(`Worker exposure changed ${phase}; refusing promotion`)
+  }
+}
+
+export function verifyWorkerExposureAfterUpload(
+  before: { workersDev: boolean; previewsEnabled: boolean },
+  afterDisable: { workersDev: boolean; previewsEnabled: boolean },
+  afterUpload: { workersDev: boolean; previewsEnabled: boolean }
+): { workersDev: boolean; previewsEnabled: false } {
+  const expected = capturePostDisableWorkerExposure(before, afterDisable)
+  assertWorkerExposureMatches(expected, afterUpload)
+  return expected
+}
+
 export function parseWorkerRoutingState({
   zoneResponse,
   routesResponse,
@@ -2452,6 +2486,10 @@ async function runGuardedDeployment({
       ReturnType<typeof parseVersionViewOutput>['bindings'] | undefined
     let beforeExposure:
       ReturnType<typeof parseWorkerSubdomainResponse> | undefined
+    let preUploadExposure:
+      ReturnType<typeof parseWorkerSubdomainResponse> | undefined
+    let exposureAfterPreviewDisable:
+      ReturnType<typeof parseWorkerSubdomainResponse> | undefined
     let beforeRouting: ReturnType<typeof parseWorkerRoutingState> | undefined
     let verifiedPr:
       | {
@@ -2579,7 +2617,7 @@ async function runGuardedDeployment({
       throw new Error('Build artifacts changed before Version upload')
     if (release) {
       stage = 'pre-upload-preview-disable'
-      const preUploadExposure = await ensureWorkerPreviewUrlsDisabled({
+      preUploadExposure = await ensureWorkerPreviewUrlsDisabled({
         accountId: inputs.accountId,
         workerName: WORKER_NAME,
         apiToken: inputs.apiToken!,
@@ -2587,6 +2625,12 @@ async function runGuardedDeployment({
         timeoutMs: inputs.timeoutMs,
         abortSignal
       })
+      if (beforeExposure === undefined)
+        throw new Error('Preflight Worker exposure state is missing')
+      exposureAfterPreviewDisable = capturePostDisableWorkerExposure(
+        beforeExposure,
+        preUploadExposure
+      )
       createProcessResultFile(evidencePath, 'pre-upload-worker-exposure', {
         worker: WORKER_NAME,
         workers_dev: preUploadExposure.workersDev,
@@ -2633,6 +2677,15 @@ async function runGuardedDeployment({
         timeoutMs: inputs.timeoutMs,
         abortSignal
       })
+      if (beforeExposure === undefined || preUploadExposure === undefined)
+        throw new Error(
+          'Preflight or pre-upload Worker exposure state is missing'
+        )
+      exposureAfterPreviewDisable = verifyWorkerExposureAfterUpload(
+        beforeExposure,
+        preUploadExposure,
+        postUploadExposure
+      )
       createProcessResultFile(evidencePath, 'post-upload-worker-exposure', {
         worker: WORKER_NAME,
         workers_dev: postUploadExposure.workersDev,
@@ -2740,8 +2793,8 @@ async function runGuardedDeployment({
       prBeforePromotion.mergeCommitSha !== verifiedPr.mergeCommitSha
     )
       throw new Error('PR identity changed between upload and promotion')
-    if (beforeExposure === undefined)
-      throw new Error('Preflight Worker exposure state is missing')
+    if (exposureAfterPreviewDisable === undefined)
+      throw new Error('Post-disable Worker exposure state is missing')
     const exposureBeforePromotion = await readWorkerSubdomainState({
       accountId: inputs.accountId,
       workerName: WORKER_NAME,
@@ -2750,13 +2803,11 @@ async function runGuardedDeployment({
       timeoutMs: inputs.timeoutMs,
       abortSignal
     })
-    if (
-      JSON.stringify(exposureBeforePromotion) !== JSON.stringify(beforeExposure)
-    ) {
-      throw new Error(
-        'Worker exposure changed after upload; refusing promotion'
-      )
-    }
+    assertWorkerExposureMatches(
+      exposureAfterPreviewDisable,
+      exposureBeforePromotion,
+      'before promotion'
+    )
     if (beforeRouting === undefined)
       throw new Error('Preflight production routing state is missing')
     const routingBeforePromotion = await readWorkerRoutingState({
@@ -2922,14 +2973,13 @@ async function runGuardedDeployment({
       timeoutMs: inputs.timeoutMs,
       abortSignal
     })
-    if (
-      beforeExposure === undefined ||
-      JSON.stringify(afterExposure) !== JSON.stringify(beforeExposure)
-    ) {
-      throw new Error(
-        'Post-promotion Worker exposure read-back did not match preflight'
-      )
-    }
+    if (exposureAfterPreviewDisable === undefined)
+      throw new Error('Post-disable Worker exposure state is missing')
+    assertWorkerExposureMatches(
+      exposureAfterPreviewDisable,
+      afterExposure,
+      'after promotion'
+    )
     if (
       beforeRouting === undefined ||
       JSON.stringify(afterRouting) !== JSON.stringify(beforeRouting)
