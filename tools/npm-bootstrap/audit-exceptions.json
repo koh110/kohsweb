@@ -1,7 +1,7 @@
 {
   "applies_to_npm": "12.2.3",
   "reviewed_on": "2026-12-02",
-  "expires_on": "2027-01-16",
+  "expires_on": "2026-12-16",
   "policy": "pinned npm toolchain の bootstrap tree に対して、review 済みの high/critical advisory だけを期限付きで許容する。moderate/low は従来の gate 同款で許容し、例外外の high/critical・npm 配布物配下以外の依存・期限切れ・fix 可能な advisory は遮断する。",
   "exceptions": [
     {
@@ -93,6 +93,86 @@
       "title": "node-tar async extraction deadlocks permanently when an entry's linkpath is a hierarchical relative of its own path",
       "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
       "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-wpwg-r92p-fjjh",
+      "package": "tar",
+      "severity": "high",
+      "affected": "<8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Incomplete NUL-byte truncation in ustar, GNU, and PAX names causes name differentials and async crashes",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。npm は依存を own bundle で配布するため overrides や lock でも差し替えられない（実測: overrides tar=8.0.5 でも node_modules/npm/node_modules/tar は 7.5.22 のまま）。fix 先は tar 8.0.0/8.0.2 (GHSA-ph3c-p786-j4rp だけ 7.5.24）。",
+      "exit_condition": "npm が patched tar（>=8.0.2、少なくとも 7.5.24）を同梱して release されたら pin を上げて例外を削除する。期限 2026-12-16 までに再 review。"
+    },
+    {
+      "ghsa": "GHSA-rgjp-p5j7-w36x",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.5.0 <8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar parses PAX extended headers by newline-splitting instead of length-delimiting, causing record dropping and forged-field injection",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。npm は依存を own bundle で配布するため overrides や lock でも差し替えられない（実測: overrides tar=8.0.5 でも node_modules/npm/node_modules/tar は 7.5.22 のまま）。fix 先は tar 8.0.0/8.0.2 (GHSA-ph3c-p786-j4rp だけ 7.5.24）。",
+      "exit_condition": "npm が patched tar（>=8.0.2、少なくとも 7.5.24）を同梱して release されたら pin を上げて例外を削除する。期限 2026-12-16 までに再 review。"
+    },
+    {
+      "ghsa": "GHSA-qv2w-fc3h-pm27",
+      "package": "tar",
+      "severity": "high",
+      "affected": "<8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Archive framing differential from PAX size still being applied to GNU/PAX meta entries via ReadEntry and related size/precedence inconsistencies",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。npm は依存を own bundle で配布するため overrides や lock でも差し替えられない（実測: overrides tar=8.0.5 でも node_modules/npm/node_modules/tar は 7.5.22 のまま）。fix 先は tar 8.0.0/8.0.2 (GHSA-ph3c-p786-j4rp だけ 7.5.24）。",
+      "exit_condition": "npm が patched tar（>=8.0.2、少なくとも 7.5.24）を同梱して release されたら pin を上げて例外を削除する。期限 2026-12-16 までに再 review。"
+    },
+    {
+      "ghsa": "GHSA-mpg7-vg3p-wc3m",
+      "package": "tar",
+      "severity": "high",
+      "affected": "<8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Newline injection in PAX extended-header records enables entry-attribute forgery (path overwrite → npm postinstall RCE on Windows)",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。npm は依存を own bundle で配布するため overrides や lock でも差し替えられない（実測: overrides tar=8.0.5 でも node_modules/npm/node_modules/tar は 7.5.22 のまま）。fix 先は tar 8.0.0/8.0.2 (GHSA-ph3c-p786-j4rp だけ 7.5.24）。",
+      "exit_condition": "npm が patched tar（>=8.0.2、少なくとも 7.5.24）を同梱して release されたら pin を上げて例外を削除する。期限 2026-12-16 までに再 review。"
+    },
+    {
+      "ghsa": "GHSA-ffhw-4r4q-5cwv",
+      "package": "tar",
+      "severity": "high",
+      "affected": "<8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Global PAX extended header injects attacker-controlled linkpath into tar.Parser entries, bypassing strict-mode validation",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。npm は依存を own bundle で配布するため overrides や lock でも差し替えられない（実測: overrides tar=8.0.5 でも node_modules/npm/node_modules/tar は 7.5.22 のまま）。fix 先は tar 8.0.0/8.0.2 (GHSA-ph3c-p786-j4rp だけ 7.5.24）。",
+      "exit_condition": "npm が patched tar（>=8.0.2、少なくとも 7.5.24）を同梱して release されたら pin を上げて例外を削除する。期限 2026-12-16 までに再 review。"
+    },
+    {
+      "ghsa": "GHSA-7c32-79xj-j3jp",
+      "package": "tar",
+      "severity": "high",
+      "affected": "<8.0.2",
+      "fixed_in": "8.0.2",
+      "title": "node-tar: A small archive exhausts memory or CPU through path-reservation bookkeeping",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。npm は依存を own bundle で配布するため overrides や lock でも差し替えられない（実測: overrides tar=8.0.5 でも node_modules/npm/node_modules/tar は 7.5.22 のまま）。fix 先は tar 8.0.0/8.0.2 (GHSA-ph3c-p786-j4rp だけ 7.5.24）。",
+      "exit_condition": "npm が patched tar（>=8.0.2、少なくとも 7.5.24）を同梱して release されたら pin を上げて例外を削除する。期限 2026-12-16 までに再 review。"
+    },
+    {
+      "ghsa": "GHSA-72fp-85cc-g945",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.5.22 <8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar crashes the process with an uncaught exception on a 4-byte zstd magic header when the Node runtime lacks native zstd",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。npm は依存を own bundle で配布するため overrides や lock でも差し替えられない（実測: overrides tar=8.0.5 でも node_modules/npm/node_modules/tar は 7.5.22 のまま）。fix 先は tar 8.0.0/8.0.2 (GHSA-ph3c-p786-j4rp だけ 7.5.24）。",
+      "exit_condition": "npm が patched tar（>=8.0.2、少なくとも 7.5.24）を同梱して release されたら pin を上げて例外を削除する。期限 2026-12-16 までに再 review。"
+    },
+    {
+      "ghsa": "GHSA-ph3c-p786-j4rp",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.0.0 <7.5.24",
+      "fixed_in": "7.5.24",
+      "title": "node-tar: Non-finite PAX size (Infinity) bypasses validation, causing extraction entry loss and an uncaught exception when re-packing",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。npm は依存を own bundle で配布するため overrides や lock でも差し替えられない（実測: overrides tar=8.0.5 でも node_modules/npm/node_modules/tar は 7.5.22 のまま）。fix 先は tar 8.0.0/8.0.2 (GHSA-ph3c-p786-j4rp だけ 7.5.24）。",
+      "exit_condition": "npm が patched tar（>=8.0.2、少なくとも 7.5.24）を同梱して release されたら pin を上げて例外を削除する。期限 2026-12-16 までに再 review。"
     }
   ]
 }
