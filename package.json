@@ -13,7 +13,7 @@
     "build:worker": "opennextjs-cloudflare build",
     "deploy:merged": "node scripts/deploy-worker.mts --merged-release",
     "deploy:dry-run": "node scripts/deploy-worker.mts --dry-run",
-    "test:deploy": "node --test scripts/deploy-worker.test.mjs",
+    "test:deploy": "node --test scripts/deploy-worker.test.mjs scripts/npm-bootstrap-audit.test.mjs",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv ./cloudflare-env.d.ts"
   },

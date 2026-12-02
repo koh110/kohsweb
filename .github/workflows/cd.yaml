@@ -38,15 +38,33 @@ jobs:
         run: echo "$RUNNER_TEMP/kohsweb-npm-toolchain/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Verify toolchain and release-age policy
         run: test "$(npm --version)" = '12.2.3' && test "$(npm config get min-release-age)" = '7' && test "$(npm config get strict-allow-scripts)" = 'true'
-      # npm配布物に残るmoderate advisoryは許容し、high/criticalは遮断する。
-      - name: Audit npm bootstrap (high/critical)
-        run: npm audit --prefix "$RUNNER_TEMP/kohsweb-npm-toolchain" --audit-level=high
+      # npm配布物に残るmoderate advisoryは許容し、high/criticalはreview済みGHSA例外でのみ遮断を解除する。
+      - name: Audit npm bootstrap (reviewed GHSA exceptions only)
+        env:
+          NPM_BOOTSTRAP_AUDIT_JSON: ${{ runner.temp }}/kohsweb-npm-bootstrap-audit.json
+        run: |
+          # npmの同梱依存（tar等）はnpm自身のreleaseまで個別patchできない。
+          # audit levelを下げると新規advisoryまで通過するため、JSONをgate scriptに渡し、
+          # tools/npm-bootstrap/audit-exceptions.jsonでreview済みのGHSAだけを許容する。
+          audit_rc=0
+          npm audit \
+            --prefix "$RUNNER_TEMP/kohsweb-npm-toolchain" \
+            --audit-level=low \
+            --json > "$NPM_BOOTSTRAP_AUDIT_JSON" || audit_rc=$?
+          if [[ ! -s "$NPM_BOOTSTRAP_AUDIT_JSON" ]]; then
+            printf 'npm audit did not produce a JSON report (exit %s)\n' "$audit_rc" >&2
+            exit 1
+          fi
+          node scripts/npm-bootstrap-audit.mjs \
+            --audit-json "$NPM_BOOTSTRAP_AUDIT_JSON" \
+            --toolchain-dir "$RUNNER_TEMP/kohsweb-npm-toolchain" \
+            --exceptions tools/npm-bootstrap/audit-exceptions.json
       - name: Record toolchain versions
         run: node --version && npm --version
       - name: Install locked dependencies
         run: npm ci
       - name: Check formatting
-        run: npm exec prettier -- --check .github/workflows/cd.yaml package.json scripts/deploy-worker.mts scripts/deploy-worker.test.mjs scripts/merged-release-eligibility.mjs tools/npm-bootstrap/package.json
+        run: npm exec prettier -- --check .github/workflows/cd.yaml package.json scripts/deploy-worker.mts scripts/deploy-worker.test.mjs scripts/merged-release-eligibility.mjs scripts/npm-bootstrap-audit.mjs scripts/npm-bootstrap-audit.test.mjs tools/npm-bootstrap/audit-exceptions.json tools/npm-bootstrap/package.json
       - name: Typecheck
         run: npm run build:tsc
       - name: Test deployment guards
