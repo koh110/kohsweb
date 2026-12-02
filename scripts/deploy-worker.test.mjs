@@ -91,13 +91,48 @@ test('deploy scripts keep the Worker build inside the guarded release wrapper', 
   )
 })
 
-test('GitHub Actions validates pull requests and uses the guarded merged-release flow', () => {
+test('CI owns the dependency audits and validation for pull requests', () => {
+  const ci = readFileSync(
+    new URL('../.github/workflows/ci.yaml', import.meta.url),
+    'utf8'
+  )
+  assert.match(ci, /pull_request:/)
+  assert.doesNotMatch(ci, /^\s*push:$/m)
+  assert.match(ci, /persist-credentials:\s*false/)
+  assert.match(ci, /Prepare isolated locked npm toolchain/)
+  assert.match(ci, /Install locked npm with minimum-release-age support/)
+  assert.match(ci, /npm ci --prefix "\$RUNNER_TEMP\/kohsweb-npm-toolchain"/)
+  assert.match(ci, /test "\$\(npm --version\)" = '12\.2\.3'/)
+  assert.match(ci, /npm config get min-release-age/)
+  assert.match(ci, /npm config get strict-allow-scripts/)
+  // bootstrap auditはaudit levelだけで緩めず、review済みGHSA例外を扱うgate scriptを通す。
+  assert.match(ci, /--audit-level=low/)
+  assert.match(ci, /--json > "\$NPM_BOOTSTRAP_AUDIT_JSON"/)
+  assert.match(ci, /node scripts\/npm-bootstrap-audit\.mjs/)
+  assert.match(ci, /--exceptions tools\/npm-bootstrap\/audit-exceptions\.json/)
+  assert.match(ci, /did not produce a JSON report/)
+  assert.match(ci, /Audit locked dependencies/)
+  assert.match(ci, /npm audit --audit-level=moderate/)
+  assert.match(ci, /Build Next.js application/)
+  assert.match(ci, /Build Cloudflare Worker/)
+  // CIにproduction deployのcredential・environment・deploy実行コマンドを出さない。
+  assert.doesNotMatch(ci, /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID/)
+  assert.doesNotMatch(ci, /run: node scripts\/deploy-worker\.mts/)
+  assert.doesNotMatch(ci, /^ {4}environment:$/m)
+})
+
+test('CD deploys an authorized merged release on main push without re-running audits', () => {
   const workflow = readFileSync(
     new URL('../.github/workflows/cd.yaml', import.meta.url),
     'utf8'
   )
-  assert.match(workflow, /pull_request:/)
   assert.match(workflow, /push:/)
+  assert.doesNotMatch(workflow, /pull_request:/)
+  assert.doesNotMatch(workflow, /^ {2}validate:$/m)
+  assert.doesNotMatch(
+    workflow,
+    /npm audit|npm-bootstrap-audit|Audit locked dependencies|--audit-level/
+  )
   assert.match(workflow, /group: kohsweb-cloudflare-production/)
   assert.match(workflow, /cancel-in-progress:\s*false/)
   assert.match(workflow, /persist-credentials:\s*false/)
@@ -114,18 +149,9 @@ test('GitHub Actions validates pull requests and uses the guarded merged-release
     workflow,
     /npm ci --prefix "\$RUNNER_TEMP\/kohsweb-npm-toolchain"/
   )
-  // bootstrap auditはaudit levelだけで緩めず、review済みGHSA例外を扱うgate scriptを通す。
-  assert.match(workflow, /--audit-level=low/)
-  assert.match(workflow, /--json > "\$NPM_BOOTSTRAP_AUDIT_JSON"/)
-  assert.match(workflow, /node scripts\/npm-bootstrap-audit\.mjs/)
-  assert.match(
-    workflow,
-    /--exceptions tools\/npm-bootstrap\/audit-exceptions\.json/
-  )
-  assert.match(workflow, /did not produce a JSON report/)
+  // deploy前の監査はci.yamlが担う。CD側はtoolchainの固定だけを検証する。
   assert.match(workflow, /npm config get min-release-age/)
   assert.match(workflow, /npm config get strict-allow-scripts/)
-  assert.match(workflow, /Audit locked dependencies/)
   const deploySetup = workflow
     .split('  deploy:')[1]
     .split('      - name: Deploy through')[0]

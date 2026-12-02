@@ -1,0 +1,77 @@
+name: CI
+
+# 監査・format・typecheck・test・buildはCIの責務。
+# production deployはcd.yamlが担当し、このworkflowの結果はmainのbranch protectionで必須化する。
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.5
+          cache: npm
+      - name: Prepare isolated locked npm toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/kohsweb-npm-toolchain"
+          cp tools/npm-bootstrap/package.json tools/npm-bootstrap/package-lock.json "$RUNNER_TEMP/kohsweb-npm-toolchain/"
+      - name: Install locked npm with minimum-release-age support
+        run: npm ci --prefix "$RUNNER_TEMP/kohsweb-npm-toolchain" --ignore-scripts --no-audit --no-fund
+      - name: Add locked npm to PATH
+        run: echo "$RUNNER_TEMP/kohsweb-npm-toolchain/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify toolchain and release-age policy
+        run: test "$(npm --version)" = '12.2.3' && test "$(npm config get min-release-age)" = '7' && test "$(npm config get strict-allow-scripts)" = 'true'
+      # npm配布物に残るmoderate advisoryは許容し、high/criticalはreview済みGHSA例外でのみ遮断を解除する。
+      - name: Audit npm bootstrap (reviewed GHSA exceptions only)
+        env:
+          NPM_BOOTSTRAP_AUDIT_JSON: ${{ runner.temp }}/kohsweb-npm-bootstrap-audit.json
+        run: |
+          # npmの同梱依存（tar等）はnpm自身のreleaseまで個別patchできない。
+          # audit levelを下げると新規advisoryまで通過するため、JSONをgate scriptに渡し、
+          # tools/npm-bootstrap/audit-exceptions.jsonでreview済みのGHSAだけを許容する。
+          audit_rc=0
+          npm audit \
+            --prefix "$RUNNER_TEMP/kohsweb-npm-toolchain" \
+            --audit-level=low \
+            --json > "$NPM_BOOTSTRAP_AUDIT_JSON" || audit_rc=$?
+          if [[ ! -s "$NPM_BOOTSTRAP_AUDIT_JSON" ]]; then
+            printf 'npm audit did not produce a JSON report (exit %s)\n' "$audit_rc" >&2
+            exit 1
+          fi
+          node scripts/npm-bootstrap-audit.mjs \
+            --audit-json "$NPM_BOOTSTRAP_AUDIT_JSON" \
+            --toolchain-dir "$RUNNER_TEMP/kohsweb-npm-toolchain" \
+            --exceptions tools/npm-bootstrap/audit-exceptions.json
+      - name: Record toolchain versions
+        run: node --version && npm --version
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Check formatting
+        run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json scripts/deploy-worker.mts scripts/deploy-worker.test.mjs scripts/merged-release-eligibility.mjs scripts/npm-bootstrap-audit.mjs scripts/npm-bootstrap-audit.test.mjs tools/npm-bootstrap/audit-exceptions.json tools/npm-bootstrap/package.json
+      - name: Typecheck
+        run: npm run build:tsc
+      - name: Test deployment guards
+        run: npm run test:deploy
+      - name: Audit locked dependencies
+        run: npm audit --audit-level=moderate
+      - name: Build Next.js application
+        run: npm run build
+      - name: Build Cloudflare Worker
+        run: npm run build:worker
