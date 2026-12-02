@@ -48,7 +48,7 @@ export default function ProfileIcon() {
       <a
         className={linkClassName}
         aria-label="linkedin"
-        href="https://jp.linkedin.com/in/ito-kohta-24078410b"
+        href="https://jp.linkedin.com/in/koh110"
         target="_blank"
         rel="noopener noreferrer"
       >
