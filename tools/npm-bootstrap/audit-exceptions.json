@@ -1,0 +1,98 @@
+{
+  "applies_to_npm": "12.2.3",
+  "reviewed_on": "2026-12-02",
+  "expires_on": "2027-01-16",
+  "policy": "pinned npm toolchain の bootstrap tree に対して、review 済みの high/critical advisory だけを期限付きで許容する。moderate/low は従来の gate 同款で許容し、例外外の high/critical・npm 配布物配下以外の依存・期限切れ・fix 可能な advisory は遮断する。",
+  "exceptions": [
+    {
+      "ghsa": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.5.22 <8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar UnpackSync never completes sync-stream extraction after any failing entry (PEND/UNPEND imbalance)",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-mhqm-9wj8-w7r4",
+      "package": "tar",
+      "severity": "high",
+      "affected": "<8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Symlink containment bypass via nested symlink + '..' (lexical linkpath check)",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-jmj2-9c5q-vw73",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.5.5 <8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Symlink linkpath containment bypass via entry paths ending in '/.'",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-hqgx-p3r3-2cfg",
+      "package": "tar",
+      "severity": "high",
+      "affected": "<8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: SymbolicLink extraction escapes the extraction directory on non-Windows hosts via a backslash separator differential",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-gvrf-jx37-rjv5",
+      "package": "tar",
+      "severity": "high",
+      "affected": "<8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Symlink linkpath escape check is lexical: '..' after an in-archive symlink creates symlinks outside the extraction directory",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-6wwr-g865-f46r",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.5.22 <8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Nested symlink target can escape node-tar extraction root",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-4pf9-5fpx-xmr6",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.5.5 <8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Symlink target escapes the extraction directory through an in-archive symlink chain",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-3wwj-8j6r-q339",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.5.5 <8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar: Symlink containment bypass via chained symlinks lets tar.x() create links that resolve outside the extraction directory (regression since 7.5.5)",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    },
+    {
+      "ghsa": "GHSA-98v3-7xjr-fg83",
+      "package": "tar",
+      "severity": "high",
+      "affected": ">=7.5.22 <8.0.0",
+      "fixed_in": "8.0.0",
+      "title": "node-tar async extraction deadlocks permanently when an entry's linkpath is a hierarchical relative of its own path",
+      "reason": "npm 12.2.3 が同梱する tar の advisory。bootstrap tree は npm 配布物のみで構成され、npm 自身より新しい tar を投入できない。npm audit の fixAvailable は npm 9.6.2 への semver major downgrade を要求し、実測で 11.19.0 は high 5件（brace-expansion, ip-address, tar）へ悪化した。",
+      "exit_condition": "npm が patched tar (>=8.0.0) を同梱して release されたら pin を上げて削除する。tar 7.5.x series に patch が出た場合も同様。"
+    }
+  ]
+}

@@ -114,10 +114,15 @@ test('GitHub Actions validates pull requests and uses the guarded merged-release
     workflow,
     /npm ci --prefix "\$RUNNER_TEMP\/kohsweb-npm-toolchain"/
   )
+  // bootstrap auditはaudit levelだけで緩めず、review済みGHSA例外を扱うgate scriptを通す。
+  assert.match(workflow, /--audit-level=low/)
+  assert.match(workflow, /--json > "\$NPM_BOOTSTRAP_AUDIT_JSON"/)
+  assert.match(workflow, /node scripts\/npm-bootstrap-audit\.mjs/)
   assert.match(
     workflow,
-    /npm audit --prefix "\$RUNNER_TEMP\/kohsweb-npm-toolchain" --audit-level=high/
+    /--exceptions tools\/npm-bootstrap\/audit-exceptions\.json/
   )
+  assert.match(workflow, /did not produce a JSON report/)
   assert.match(workflow, /npm config get min-release-age/)
   assert.match(workflow, /npm config get strict-allow-scripts/)
   assert.match(workflow, /Audit locked dependencies/)
