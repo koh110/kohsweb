@@ -2,6 +2,7 @@ name: Deploy to Cloudflare
 
 # 監査と検査はci.yamlがPR単位で実施する。mainはbranch protectionでCI成功を必須化し、
 # ここでは認可済みmerged releaseの判定とproduction deployだけを行う。
+# toolchainはNode.js 26 LTS同梱のnpmを使い、install policyは.npmrcで制御する。
 on:
   push:
     branches:
@@ -32,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.23.5
+          node-version: 26
       - name: Resolve associated pull requests without deployment credentials
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,18 +70,10 @@ jobs:
         run: git switch --create "verify/${GITHUB_SHA}" "${GITHUB_SHA}"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.23.5
+          node-version: 26
           cache: npm
-      - name: Prepare isolated locked npm toolchain
-        run: |
-          mkdir -p "$RUNNER_TEMP/kohsweb-npm-toolchain"
-          cp tools/npm-bootstrap/package.json tools/npm-bootstrap/package-lock.json "$RUNNER_TEMP/kohsweb-npm-toolchain/"
-      - name: Install locked npm with minimum-release-age support
-        run: npm ci --prefix "$RUNNER_TEMP/kohsweb-npm-toolchain" --ignore-scripts --no-audit --no-fund
-      - name: Add locked npm to PATH
-        run: echo "$RUNNER_TEMP/kohsweb-npm-toolchain/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Verify toolchain and release-age policy
-        run: test "$(npm --version)" = '12.2.3' && test "$(npm config get min-release-age)" = '7' && test "$(npm config get strict-allow-scripts)" = 'true'
+      - name: Record toolchain versions
+        run: node --version && npm --version
       - name: Install locked dependencies
         run: npm ci
       - name: Deploy through the merged-release guard

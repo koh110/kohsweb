@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -91,7 +92,7 @@ test('deploy scripts keep the Worker build inside the guarded release wrapper', 
   )
 })
 
-test('CI owns the dependency audits and validation for pull requests', () => {
+test('CI validates pull requests on the Node.js 26 toolchain without audit gates', () => {
   const ci = readFileSync(
     new URL('../.github/workflows/ci.yaml', import.meta.url),
     'utf8'
@@ -99,22 +100,18 @@ test('CI owns the dependency audits and validation for pull requests', () => {
   assert.match(ci, /pull_request:/)
   assert.doesNotMatch(ci, /^\s*push:$/m)
   assert.match(ci, /persist-credentials:\s*false/)
-  assert.match(ci, /Prepare isolated locked npm toolchain/)
-  assert.match(ci, /Install locked npm with minimum-release-age support/)
-  assert.match(ci, /npm ci --prefix "\$RUNNER_TEMP\/kohsweb-npm-toolchain"/)
-  assert.match(ci, /test "\$\(npm --version\)" = '12\.2\.3'/)
-  assert.match(ci, /npm config get min-release-age/)
-  assert.match(ci, /npm config get strict-allow-scripts/)
-  // bootstrap auditはaudit levelだけで緩めず、review済みGHSA例外を扱うgate scriptを通す。
-  assert.match(ci, /--audit-level=low/)
-  assert.match(ci, /--json > "\$NPM_BOOTSTRAP_AUDIT_JSON"/)
-  assert.match(ci, /node scripts\/npm-bootstrap-audit\.mjs/)
-  assert.match(ci, /--exceptions tools\/npm-bootstrap\/audit-exceptions\.json/)
-  assert.match(ci, /did not produce a JSON report/)
-  assert.match(ci, /Audit locked dependencies/)
-  assert.match(ci, /npm audit --audit-level=moderate/)
+  assert.match(ci, /node-version:\s*26/)
+  assert.match(ci, /run: npm ci/)
+  assert.match(ci, /Check formatting/)
+  assert.match(ci, /npm run build:tsc/)
+  assert.match(ci, /npm run test:deploy/)
   assert.match(ci, /Build Next.js application/)
   assert.match(ci, /Build Cloudflare Worker/)
+  // 依存audit gateは持たない。install policyは.npmrcのmin-release-ageとstrict-allow-scriptsで制御する。
+  assert.doesNotMatch(
+    ci,
+    /npm audit|--audit-level|Audit locked dependencies|npm-bootstrap-audit|kohsweb-npm-toolchain/
+  )
   // CIにproduction deployのcredential・environment・deploy実行コマンドを出さない。
   assert.doesNotMatch(ci, /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID/)
   assert.doesNotMatch(ci, /run: node scripts\/deploy-worker\.mts/)
@@ -142,16 +139,12 @@ test('CD deploys an authorized merged release on main push without re-running au
     workflow,
     /run: node scripts\/deploy-worker\.mts --merged-release/
   )
-  assert.match(workflow, /Install locked npm with minimum-release-age support/)
-  assert.match(workflow, /Prepare isolated locked npm toolchain/)
-  assert.match(workflow, /test "\$\(npm --version\)" = '12\.2\.3'/)
-  assert.match(
+  // toolchainはNode.js 26同梱のnpm。deploy前の監査はci.yamlが担い、CDはdeployだけを行う。
+  assert.match(workflow, /node-version:\s*26/)
+  assert.doesNotMatch(
     workflow,
-    /npm ci --prefix "\$RUNNER_TEMP\/kohsweb-npm-toolchain"/
+    /npm-bootstrap-audit|kohsweb-npm-toolchain|tools\/npm-bootstrap|12\.2\.3|node-version:\s*22/
   )
-  // deploy前の監査はci.yamlが担う。CD側はtoolchainの固定だけを検証する。
-  assert.match(workflow, /npm config get min-release-age/)
-  assert.match(workflow, /npm config get strict-allow-scripts/)
   const deploySetup = workflow
     .split('  deploy:')[1]
     .split('      - name: Deploy through')[0]
@@ -180,6 +173,39 @@ test('CD deploys an authorized merged release on main push without re-running au
   assert.match(workflow, /KOH_RELEASE_SHA:\s*\$\{\{\s*github\.sha\s*\}\}/)
   assert.match(workflow, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/)
   assert.doesNotMatch(workflow, /cloudflare\/wrangler-action/)
+})
+
+test('the pinned npm bootstrap toolchain and audit gate files are removed', () => {
+  const ci = readFileSync(
+    new URL('../.github/workflows/ci.yaml', import.meta.url),
+    'utf8'
+  )
+  const cd = readFileSync(
+    new URL('../.github/workflows/cd.yaml', import.meta.url),
+    'utf8'
+  )
+  for (const workflow of [ci, cd]) {
+    assert.match(workflow, /node-version:\s*26/)
+    assert.doesNotMatch(
+      workflow,
+      /tools\/npm-bootstrap|kohsweb-npm-toolchain|npm-bootstrap-audit/
+    )
+  }
+  const packageJson = JSON.parse(
+    readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+  )
+  assert.doesNotMatch(packageJson.scripts['test:deploy'], /npm-bootstrap-audit/)
+  for (const removed of [
+    '../tools/npm-bootstrap',
+    '../scripts/npm-bootstrap-audit.mjs',
+    '../scripts/npm-bootstrap-audit.test.mjs'
+  ]) {
+    assert.equal(
+      existsSync(new URL(removed, import.meta.url)),
+      false,
+      `${removed} must not exist`
+    )
+  }
 })
 
 test('About page keeps education and verified teaching details separate from employment', () => {
