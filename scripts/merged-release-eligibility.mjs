@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 export const REPOSITORY = 'koh110/kohsweb'
-export const RELEASE_PULL_REQUEST_NUMBER = 11
+export const RELEASE_PULL_REQUEST_NUMBER = 12
 
 export function isEligibleMergedReleasePullRequest(
   value,
@@ -32,7 +32,7 @@ export function isEligibleMergedReleasePullRequest(
     (pullRequest) => pullRequest.number === RELEASE_PULL_REQUEST_NUMBER
   )
   if (authorized.length > 1) {
-    throw new Error('More than one associated entry matched authorized PR #11')
+    throw new Error('More than one associated entry matched authorized PR #12')
   }
   if (authorized.length === 0) return false
 
@@ -54,7 +54,7 @@ export function isEligibleMergedReleasePullRequest(
     typeof pullRequest.head.repo !== 'object' ||
     typeof pullRequest.head.repo.full_name !== 'string'
   ) {
-    throw new Error('Associated PR #11 metadata is incomplete')
+    throw new Error('Associated PR #12 metadata is incomplete')
   }
 
   return (
