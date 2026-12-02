@@ -38,5 +38,11 @@
   "allowScripts": {
     "esbuild@0.28.2": true,
     "workerd@1.20261118.1": true
+  },
+  "overrides": {
+    "terser": "5.51.3",
+    "miniflare": {
+      "ws": "8.23.0"
+    }
   }
 }
