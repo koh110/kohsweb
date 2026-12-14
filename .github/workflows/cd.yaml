@@ -76,17 +76,16 @@ jobs:
         run: node --version && npm --version
       - name: Install locked dependencies
         run: npm ci
+      - name: Build Vinext Cloudflare Worker without deployment credentials
+        run: npm run build:worker
       - name: Deploy through the merged-release guard
-        run: node scripts/deploy-worker.mts --merged-release
+        run: npm run deploy:merged
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GH_TOKEN: ${{ github.token }}
-          KOH_EXPECTED_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          KOH_PREVIEW_URLS_ENABLED: 'false'
           KOH_RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/kohsweb-release-${{ github.run_id }}-${{ github.run_attempt }}
           KOH_RELEASE_SHA: ${{ github.sha }}
-          KOH_WORKERS_DEV_ENABLED: 'false'
       - name: Publish sanitized release outcome
         if: always()
         env:

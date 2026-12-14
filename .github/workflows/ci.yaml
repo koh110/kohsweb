@@ -41,5 +41,7 @@ jobs:
         run: npm run build:tsc
       - name: Build Vinext Cloudflare Worker
         run: npm run build:worker
+      - name: Dry-run the prebuilt Worker version
+        run: npm run deploy:dry-run
       - name: Test deployment guards
         run: npm run test:deploy
