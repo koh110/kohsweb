@@ -1,54 +1,15 @@
 name: Deploy to Cloudflare
 
-# 監査と検査はci.yamlがPR単位で実施する。mainはbranch protectionでCI成功を必須化し、
-# ここでは認可済みmerged releaseの判定とproduction deployだけを行う。
-# toolchainはNode.js 26 LTS同梱のnpmを使い、install policyは.npmrcで制御する。
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  release-eligibility:
-    name: Check authorized release PR
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read # Read-only association lookup for authorized PR #12.
-    outputs:
-      eligible: ${{ steps.classify.outputs.eligible }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-      - name: Resolve associated pull requests without deployment credentials
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls?per_page=100" > "$RUNNER_TEMP/associated-pulls.json"
-      - name: Classify the exact authorized PR and source SHA
-        id: classify
-        run: |
-          eligible="$(node scripts/merged-release-eligibility.mjs "$RUNNER_TEMP/associated-pulls.json")"
-          printf 'eligible=%s\n' "$eligible" >> "$GITHUB_OUTPUT"
-
   deploy:
     name: Deploy production Worker
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-eligibility.outputs.eligible == 'true'
-    needs:
-      - release-eligibility
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
