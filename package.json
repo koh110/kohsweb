@@ -11,7 +11,7 @@
     "serve": "vite preview",
     "build:worker": "vite build",
     "deploy:production": "node scripts/deploy-worker.mts --production",
-    "deploy:dry-run": "cf workers versions create --prebuilt --dry-run --worker kohsweb-worker",
+    "deploy:dry-run": "cf deploy --prebuilt --dry-run --worker kohsweb-worker",
     "test:deploy": "node --test scripts/deploy-worker.test.mjs",
     "preview": "cf dev"
   },

@@ -95,70 +95,6 @@ function decodeUtf8(buffer: Buffer, description: string): string {
   }
 }
 
-export function readVersionBindings(output: string) {
-  const bindings = JSON.parse(output)?.resources?.bindings
-  if (!Array.isArray(bindings))
-    throw new Error('Version read-back bindings are missing')
-  return bindings
-    .map(({ name, type }) => ({ name, type }))
-    .sort(
-      (left, right) =>
-        left.name.localeCompare(right.name) ||
-        left.type.localeCompare(right.type)
-    )
-}
-
-export function parseDeploymentStatusOutput(
-  output: string,
-  { versionId }: { versionId?: string }
-): {
-  id: string
-  versions: Array<{ versionId: string; percentage: number }>
-} {
-  const deployment = JSON.parse(output)
-  const traffic = deployment?.versions
-  const active = traffic?.[0]
-  if (
-    !Array.isArray(traffic) ||
-    traffic.length !== 1 ||
-    typeof active?.version_id !== 'string' ||
-    !active.version_id ||
-    active.percentage !== 100 ||
-    (versionId !== undefined && active.version_id !== versionId)
-  ) {
-    throw new Error('Expected a single matching Version at 100% active traffic')
-  }
-  return {
-    id: requireString(deployment.id, 'Deployment read-back ID'),
-    versions: [{ versionId: active.version_id, percentage: active.percentage }]
-  }
-}
-
-export function parseVersionCreateOutput(output: string): string {
-  const matches = output.match(
-    /(?<![0-9a-f])(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f])/gi
-  )
-  if (matches === null || matches.length !== 1)
-    throw new Error(
-      'cf Version create output must contain exactly one Version ID'
-    )
-  return matches[0]
-}
-
-export function parseDeploymentListOutput(
-  output: string,
-  expected: { versionId?: string }
-): ReturnType<typeof parseDeploymentStatusOutput> {
-  const response = requireRecord(
-    JSON.parse(output),
-    'cf deployments list response'
-  )
-  if (!Array.isArray(response.deployments) || response.deployments.length === 0)
-    throw new Error('cf deployments list response is missing active deployment')
-  const active = requireRecord(response.deployments[0], 'active deployment')
-  return parseDeploymentStatusOutput(JSON.stringify(active), expected)
-}
-
 export function parseProductionCareerPageResponse({
   status,
   contentType,
@@ -192,31 +128,6 @@ export function parseProductionCareerPageResponse({
     bodyBytes: Buffer.byteLength(body),
     marker: '職務経歴'
   }
-}
-
-export function classifyPromotionRecovery(
-  activeDeployment: ReturnType<typeof parseDeploymentStatusOutput>,
-  previousVersionId: string,
-  candidateVersionId: string
-): { outcome: string; activeVersionId: string | null } {
-  if (
-    activeDeployment.versions.length !== 1 ||
-    activeDeployment.versions[0].percentage !== 100
-  ) {
-    return {
-      outcome: 'active-traffic-uncertain-manual-review',
-      activeVersionId: null
-    }
-  }
-  const activeVersionId = activeDeployment.versions[0].versionId
-  if (activeVersionId === previousVersionId)
-    return { outcome: 'previous-version-still-active', activeVersionId }
-  if (activeVersionId === candidateVersionId)
-    return {
-      outcome: 'candidate-active-manual-rollback-required',
-      activeVersionId
-    }
-  return { outcome: 'unexpected-version-active-manual-review', activeVersionId }
 }
 
 const WORKER_NAME = 'kohsweb-worker'
@@ -695,13 +606,6 @@ async function verifyMergedPullRequest({
   return verified
 }
 
-function sameBindings(
-  left: Array<{ name: string; type: string }>,
-  right: Array<{ name: string; type: string }>
-): boolean {
-  return JSON.stringify(left) === JSON.stringify(right)
-}
-
 function checkCommandSucceeded(
   result: ProcessResult,
   description: string
@@ -716,13 +620,11 @@ function checkCommandSucceeded(
 function createCfEnvironment({
   evidencePath,
   accountId,
-  apiToken,
-  apiBaseUrl
+  apiToken
 }: {
   evidencePath: string
   accountId: string
   apiToken?: string
-  apiBaseUrl?: string
 }): NodeJS.ProcessEnv {
   if (!/^[a-f0-9]{32}$/.test(accountId))
     throw new Error('A valid Cloudflare account ID is required for cf')
@@ -731,25 +633,6 @@ function createCfEnvironment({
     (apiToken.length === 0 || apiToken.startsWith('op://'))
   )
     throw new Error('cf requires a resolved Cloudflare API token')
-  if (apiBaseUrl !== undefined) {
-    let parsed: URL
-    try {
-      parsed = new URL(apiBaseUrl)
-    } catch {
-      throw new Error('cf API base URL override must be a loopback URL')
-    }
-    if (
-      parsed.protocol !== 'http:' ||
-      !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname) ||
-      parsed.username !== '' ||
-      parsed.password !== '' ||
-      parsed.search !== '' ||
-      parsed.hash !== ''
-    ) {
-      throw new Error('cf API base URL override must be a loopback HTTP URL')
-    }
-  }
-
   const home = path.join(evidencePath, 'cf-home')
   const xdg = path.join(evidencePath, 'cf-xdg')
   const temp = path.join(evidencePath, 'cf-tmp')
@@ -787,81 +670,41 @@ function createCfEnvironment({
     CLOUDFLARE_ACCOUNT_ID: accountId
   }
   if (apiToken !== undefined) env.CLOUDFLARE_API_TOKEN = apiToken
-  if (apiBaseUrl !== undefined) env.CLOUDFLARE_API_BASE_URL = apiBaseUrl
   return env
 }
 
-export function workerVersions(
+export async function deployPrebuilt(
   context: {
     repoRoot: string
     evidencePath: string
     accountId: string
     apiToken: string
-    apiBaseUrl?: string
     timeoutMs: number
     abortSignal: AbortSignal
   },
   message: string
 ) {
   const { repoRoot, evidencePath, timeoutMs, abortSignal } = context
-  const env = createCfEnvironment(context)
-  const cf = async (label: string, args: string[], recover = false) => {
-    const limit = recover ? Math.min(timeoutMs, 60_000) : timeoutMs
-    const result = await runBoundedProcess({
-      command: process.execPath,
-      cwd: repoRoot,
-      env,
-      evidencePath,
-      label,
-      args: [
-        path.join(repoRoot, 'node_modules/cf/bin/cf'),
-        'workers',
-        ...args,
-        '--worker',
-        WORKER_NAME
-      ],
-      timeoutMs: limit,
-      abortSignal: recover ? AbortSignal.timeout(limit) : abortSignal,
-      persistStdout: false
-    })
-    checkCommandSucceeded(result, label)
-    return result
-  }
-  const active = async (label: string, versionId?: string, recover = false) => {
-    const result = await cf(
-      label,
-      ['deployments', 'list', '--page', '1', '--per-page', '1'],
-      recover
-    )
-    return parseDeploymentListOutput(result.stdout, { versionId })
-  }
-  const bindings = async (label: string, versionId: string) => {
-    const result = await cf(label, ['versions', 'get', versionId])
-    return readVersionBindings(result.stdout)
-  }
-
-  const upload = () =>
-    cf('version-upload', [
-      'versions',
-      'create',
+  const result = await runBoundedProcess({
+    command: process.execPath,
+    cwd: repoRoot,
+    env: createCfEnvironment(context),
+    evidencePath,
+    label: 'cf-deploy',
+    args: [
+      path.join(repoRoot, 'node_modules/cf/bin/cf'),
+      'deploy',
       '--prebuilt',
+      '--worker',
+      WORKER_NAME,
       '--message',
       message
-    ])
-
-  const promote = (candidate: string, label = 'promote-version') =>
-    cf(label, [
-      'deployments',
-      'create',
-      '--body',
-      JSON.stringify({
-        strategy: 'percentage',
-        versions: [{ version_id: candidate, percentage: 100 }],
-        annotations: { 'workers/message': message }
-      })
-    ])
-
-  return { upload, bindings, active, promote }
+    ],
+    timeoutMs,
+    abortSignal,
+    persistStdout: false
+  })
+  checkCommandSucceeded(result, 'cf deploy')
 }
 
 export function parseWorkerSubdomainResponse(
@@ -961,13 +804,13 @@ export async function ensureWorkerPreviewUrlsDisabled(options: Remote) {
 export function assertWorkerExposureMatches(
   expected: { workersDev: boolean; previewsEnabled: boolean },
   actual: { workersDev: boolean; previewsEnabled: boolean },
-  phase = 'after upload'
+  phase = 'after deploy'
 ): void {
   if (
     expected.workersDev !== actual.workersDev ||
     expected.previewsEnabled !== actual.previewsEnabled
   ) {
-    throw new Error(`Worker exposure changed ${phase}; refusing promotion`)
+    throw new Error(`Worker exposure changed ${phase}`)
   }
 }
 
@@ -1184,111 +1027,43 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
     release_sha: releaseSha,
     worker: WORKER_NAME
   }
-  const verifyPr = (label: string) =>
-    verifyMergedPullRequest({ ...context, label, expectedSha: releaseSha })
-  const { active, bindings, upload, promote } = workerVersions(
-    { ...context, accountId, apiToken },
-    message
-  )
-  let stage = 'remote-preflight'
-  let previousVersionId: string | undefined
-  let candidate: string | undefined
-  let deploymentId: string | undefined
-  let promotionAttempted = false
+  let stage = 'preflight'
+  let deployAttempted = false
   try {
-    const pr = await verifyPr('before-upload')
-    const previous = await active('preflight-deployments-status')
-    previousVersionId = previous.versions[0].versionId
-    const baseline = await bindings(
-      'preflight-active-version',
-      previousVersionId
-    )
-    const routing = await readWorkerRoutingState(remote)
-    createProcessResultFile(evidencePath, 'preflight-remote-state', {
-      ...record,
-      previous,
-      bindings: baseline,
-      routing
+    const pr = await verifyMergedPullRequest({
+      ...context,
+      label: 'before-deploy',
+      expectedSha: releaseSha
     })
+    const routing = await readWorkerRoutingState(remote)
+    const exposure = await ensureWorkerPreviewUrlsDisabled(remote)
     clean()
     checkEvidence()
-    stage = 'pre-upload-preview-disable'
-    const exposure = await ensureWorkerPreviewUrlsDisabled(remote)
-    const verifyTarget = async (label: string) => {
-      const current = await verifyPr(label)
-      if (current.headSha !== pr.headSha)
-        throw new Error('Release PR changed during rollout')
-      assertWorkerExposureMatches(
-        exposure,
-        await readWorkerSubdomainState(remote),
-        label
-      )
-      const live = await readWorkerRoutingState(remote)
-      if (live.zoneId !== routing.zoneId)
-        throw new Error('Production zone changed during rollout')
-      checkEvidence()
-    }
-    stage = 'version-upload'
-    const uploadedOutput = await upload()
-    stage = 'post-upload-preview-read-back'
-    const afterUpload = await ensureWorkerPreviewUrlsDisabled(remote)
-    assertWorkerExposureMatches(exposure, afterUpload)
-    candidate = parseVersionCreateOutput(uploadedOutput.stderr)
-    stage = 'version-readback'
-    const candidateBindings = await bindings(
-      'uploaded-version-readback',
-      candidate
-    )
-    if (!sameBindings(baseline, candidateBindings))
-      throw new Error('Version bindings differ from the active release')
+    stage = 'cf-deploy'
+    deployAttempted = true
+    await deployPrebuilt({ ...context, accountId, apiToken }, message)
 
-    stage = 'pre-promotion-check'
-    clean()
-    await verifyTarget('before-promotion')
-    const current = await active('pre-promotion-deployments-status')
-    if (
-      current.id !== previous.id ||
-      current.versions[0].versionId !== previousVersionId
+    stage = 'post-deploy-read-back'
+    assertWorkerExposureMatches(
+      exposure,
+      await readWorkerSubdomainState(remote)
     )
-      throw new Error(
-        'Active deployment changed after upload; refusing concurrent promotion'
-      )
+    const liveRouting = await readWorkerRoutingState(remote)
+    if (liveRouting.zoneId !== routing.zoneId)
+      throw new Error('Production zone changed during deploy')
 
-    stage = 'promotion-requested'
-    promotionAttempted = true
-    await promote(candidate)
-    stage = 'post-promotion-readback'
-    const deployed = await active(
-      'post-promotion-deployments-status',
-      candidate
-    )
-    if (deployed.id === previous.id)
-      throw new Error(
-        'Post-promotion read-back returned the prior deployment ID'
-      )
-    deploymentId = deployed.id
-    await verifyTarget('after-promotion')
-    stage = 'post-promotion-http-smoke'
+    stage = 'post-deploy-http-smoke'
     const smoke = await verifyProductionCareerPage(releaseSha, timeoutMs)
     const result = {
       ...record,
       ok: true,
-      phase: 'promoted',
-      pull_request_state: 'closed',
-      pull_request_merged: true,
+      phase: 'deployed',
       pull_request_merge_commit: pr.mergeCommitSha,
-      pull_request_head: pr.headSha,
-      pull_request_base: pr.baseRef,
-      previous_version_id: previousVersionId,
-      version_id: candidate,
-      deployment_id: deployed.id,
-      active_percentage: deployed.versions[0].percentage,
-      bindings: candidateBindings,
       workers_dev: exposure.workersDev,
       preview_urls: exposure.previewsEnabled,
-      production_hostname: routing.hostname,
-      production_zone_id: routing.zoneId,
-      production_route_count: routing.routeCount,
+      production_hostname: liveRouting.hostname,
+      production_zone_id: liveRouting.zoneId,
+      production_route_count: liveRouting.routeCount,
       live_http_smoke: smoke,
       evidence_directory: evidencePath
     }
@@ -1296,47 +1071,14 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
     createProcessResultFile(evidencePath, 'release-record', result)
     return result
   } catch (error) {
-    // A failed activation POST can still have changed traffic. Only read it back.
-    let recovery: Record<string, unknown> = {
-      outcome: 'promotion-not-requested'
-    }
-    if (promotionAttempted && previousVersionId && candidate) {
-      try {
-        checkEvidence()
-        const live = await active(
-          'failure-recovery-active-deployment-status',
-          undefined,
-          true
-        )
-        const decision = classifyPromotionRecovery(
-          live,
-          previousVersionId,
-          candidate
-        )
-        recovery = {
-          ...decision,
-          deployment_id: live.id,
-          manual_action:
-            decision.outcome === 'previous-version-still-active'
-              ? 'No rollback required.'
-              : 'Check live traffic before any manual rollback or retry.'
-        }
-      } catch {
-        recovery = {
-          outcome: 'active-state-unverified-manual-review',
-          manual_action: 'Read active traffic before any retry or rollback.'
-        }
-      }
-    }
     checkEvidence()
     createProcessResultFile(evidencePath, 'release-record', {
       ...record,
       ok: false,
       stage,
-      previous_version_id: previousVersionId ?? null,
-      candidate_version_id: candidate ?? null,
-      deployment_id: deploymentId ?? null,
-      recovery
+      recovery: deployAttempted
+        ? 'Check live traffic before any manual rollback or retry.'
+        : 'Deploy was not requested.'
     })
     throw error
   }
