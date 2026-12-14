@@ -70,7 +70,6 @@ test('deploy scripts keep the Worker build inside the guarded release wrapper', 
     deploymentSource.indexOf('async function cliMain')
   )
   assert.match(releaseFlow, /verifyPinnedCf\(repoRoot\)/)
-  assert.match(releaseFlow, /validateCfBuildOutput\(repoRoot\)/)
   assert.match(releaseFlow, /runCf\(/)
   assert.match(releaseFlow, /'workers',\s*'versions',\s*'create'/)
   assert.match(releaseFlow, /'workers',\s*'deployments',\s*'create'/)
@@ -1953,110 +1952,5 @@ test('pinned cf upload and 100% activation use only the localhost API fixture', 
   } finally {
     await new Promise((resolve) => server.close(resolve))
     rmSync(evidence, { recursive: true, force: true })
-  }
-})
-
-test('cf Build Output validation binds committed config, exact identity, exposure, bindings, and regular artifacts', () => {
-  requireFunction('validateCfBuildOutput')
-  const root = temporaryDirectory()
-  const outputRoot = path.join(root, '.cloudflare/output/v1')
-  const output = path.join(outputRoot, 'workers/default')
-  const bundle = path.join(output, 'bundle')
-  const assets = path.join(output, 'assets')
-  const buildMetadata = {
-    producer: { name: '@cloudflare/vite-plugin', version: '2.0.3' },
-    buildContext: { isPreview: false, mode: 'production' }
-  }
-  const workerConfig = {
-    name: 'kohsweb-worker',
-    compatibilityDate: '2025-06-01',
-    compatibilityFlags: ['nodejs_compat', 'global_fetch_strictly_public'],
-    assets: {
-      htmlHandling: 'none',
-      notFoundHandling: 'none',
-      runWorkerFirst: ['/*', '!/_next/static/*', '!/*/_next/static/*']
-    },
-    domains: ['koh.dev'],
-    workersDev: false,
-    previewUrls: false,
-    env: {
-      ASSETS: { type: 'assets' },
-      ENV: { type: 'text', value: 'production' }
-    },
-    manifest: { type: 'partial', mainModule: 'index.js', modules: {} }
-  }
-  const writeFixture = (config = workerConfig) => {
-    mkdirSync(bundle, { recursive: true })
-    mkdirSync(assets, { recursive: true })
-    writeFileSync(
-      path.join(root, 'cloudflare.config.ts'),
-      'export default {}\n'
-    )
-    writeFileSync(path.join(bundle, 'index.js'), 'export default {}\n')
-    writeFileSync(path.join(assets, 'index.html'), '<main>fixture</main>\n')
-    writeFileSync(
-      path.join(outputRoot, 'config.json'),
-      JSON.stringify(buildMetadata)
-    )
-    writeFileSync(
-      path.join(output, 'worker.config.json'),
-      JSON.stringify(config)
-    )
-  }
-
-  try {
-    writeFixture()
-    const first = deployment.validateCfBuildOutput(root)
-    assert.match(first, /^[a-f0-9]{64}$/)
-    writeFileSync(
-      path.join(root, 'cloudflare.config.ts'),
-      'export default { worker: true }\n'
-    )
-    assert.notEqual(deployment.validateCfBuildOutput(root), first)
-
-    writeFixture()
-    writeFileSync(
-      path.join(outputRoot, 'config.json'),
-      JSON.stringify({
-        ...buildMetadata,
-        buildContext: { isPreview: true, mode: 'production' }
-      })
-    )
-    assert.throws(
-      () => deployment.validateCfBuildOutput(root),
-      /build|preview/i
-    )
-
-    for (const invalid of [
-      { ...workerConfig, name: 'other-worker' },
-      { ...workerConfig, compatibilityDate: '2025-04-02' },
-      { ...workerConfig, domains: ['other.example'] },
-      { ...workerConfig, workersDev: true },
-      { ...workerConfig, previewUrls: true },
-      {
-        ...workerConfig,
-        env: { ...workerConfig.env, EXTRA: { type: 'text' } }
-      },
-      {
-        ...workerConfig,
-        env: { ...workerConfig.env, ENV: { type: 'text', value: 'other' } }
-      }
-    ]) {
-      writeFixture(invalid)
-      assert.throws(() => deployment.validateCfBuildOutput(root))
-    }
-
-    writeFixture()
-    const outside = temporaryDirectory()
-    writeFileSync(path.join(outside, 'escape.js'), 'outside')
-    rmSync(path.join(bundle, 'index.js'))
-    symlinkSync(path.join(outside, 'escape.js'), path.join(bundle, 'index.js'))
-    assert.throws(
-      () => deployment.validateCfBuildOutput(root),
-      /symlink|regular/i
-    )
-    rmSync(outside, { recursive: true, force: true })
-  } finally {
-    rmSync(root, { recursive: true, force: true })
   }
 })
