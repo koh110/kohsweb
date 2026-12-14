@@ -3,46 +3,53 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --turbopack --turbo",
+    "dev": "vite dev",
     "build:tsc": "tsc --noEmit",
-    "build": "NODE_ENV=production next build",
-    "analyze": "ANALYZE=true NODE_ENV=production next build",
-    "start": "next start",
+    "build": "node scripts/build-vinext.mjs",
+    "start": "vite preview",
     "format": "prettier --write {app,components,contexts,public,styles,types,lib}/**/*.{ts,tsx}",
-    "serve": "serve out -l 3000",
-    "build:worker": "opennextjs-cloudflare build",
+    "serve": "vite preview",
+    "build:worker": "node scripts/build-vinext.mjs",
     "deploy:merged": "node scripts/deploy-worker.mts --merged-release",
     "deploy:dry-run": "node scripts/deploy-worker.mts --dry-run",
     "test:deploy": "node --test scripts/deploy-worker.test.mjs",
-    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-    "cf-typegen": "wrangler types --env-interface CloudflareEnv ./cloudflare-env.d.ts"
+    "preview": "node node_modules/cf/bin/cf dev"
   },
   "dependencies": {
-    "@opennextjs/cloudflare": "^1.20.19",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
+    "@vinext/cloudflare": "1.4.0",
     "next": "^16.4.6",
     "prettier": "^3.10.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-server-dom-webpack": "19.3.1",
     "remixicon": "^4.9.1",
     "sanitize.css": "^13.0.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vinext": "1.4.7"
   },
   "devDependencies": {
-    "@next/bundle-analyzer": "^16.4.6",
+    "@cloudflare/vite-plugin": "2.0.3",
+    "@vitejs/plugin-react": "6.3.1",
+    "@vitejs/plugin-rsc": "0.5.37",
+    "cf": "1.1.0",
     "jsonc-parser": "3.3.1",
-    "serve": "^14.2.8",
-    "wrangler": "4.165.0"
+    "vite": "8.3.8",
+    "vite-css-modules": "1.16.1",
+    "wrangler": "4.171.0"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
-    "workerd@1.20261118.1": true
+    "workerd@1.20261118.1": true,
+    "workerd@1.20261208.1": true,
+    "workerd@1.20261201.1": true
   },
   "overrides": {
     "terser": "5.51.3",
     "miniflare": {
       "ws": "8.23.0"
     }
-  }
+  },
+  "type": "module"
 }

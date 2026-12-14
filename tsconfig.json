@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "lib": ["es2017", "dom", "webworker"],
+    "lib": ["es2021", "dom", "webworker"],
     "outDir": "dist",
     "sourceMap": true,
     "noImplicitAny": false,
@@ -18,19 +18,14 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "incremental": true,
-    "plugins": [
-      {
-        "name": "next"
-      }
-    ],
+    "plugins": [],
     "strictNullChecks": true
   },
-  "exclude": ["node_modules", "**/*.test.ts"],
+  "exclude": ["node_modules", ".next", "**/*.test.ts"],
   "include": [
+    ".cloudflare/types/**/*.ts",
     "next-env.d.ts",
     "**/*.ts",
-    "**/*.tsx",
-    ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    "**/*.tsx"
   ]
 }

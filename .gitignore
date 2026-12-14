@@ -38,3 +38,5 @@ yarn-error.log*
 
 .open-next
 .wrangler
+.vinext/
+.cloudflare/

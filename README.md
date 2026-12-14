@@ -1,30 +1,25 @@
-This is a [Next.js](https://nextjs.org/) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# kohsweb
 
-## Getting Started
+Vinextで構築し、Cloudflare Workersで実行するWebサイトです。
 
-First, run the development server:
+## ローカル開発
 
-```bash
+```sh
+npm ci
 npm run dev
-# or
-yarn dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## 検証とビルド
 
-You can start editing the page by modifying `pages/index.js`. The page auto-updates as you edit the file.
+```sh
+npm run build:tsc
+npm run test:deploy
+npm run build:worker
+npm run preview
+```
 
-## Learn More
+`npm run build:worker` はCloudflare Workers用の成果物を `.cloudflare/output/v1` に生成します。`npm run preview` はCloudflareのローカル開発環境で動作を確認します。
 
-To learn more about Next.js, take a look at the following resources:
+## デプロイ
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js/) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/import?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/deployment) for more details.
+デプロイは `scripts/deploy-worker.mts` のガードを通す手順に限定します。直接のCLIデプロイは行わず、productionへの反映は承認済みrelease workflowを通してください。`npm run deploy:dry-run` は変更を行わない事前検証用です。
