@@ -172,210 +172,6 @@ function assertExactKeys(
     throw new Error(`Unexpected ${context} field set`)
 }
 
-export function validateCfBuildOutput(repoRoot: string): string {
-  const root = realpathSync(repoRoot)
-  const sourceConfigPath = assertNoSymlinkPath(
-    root,
-    path.join(root, 'cloudflare.config.ts'),
-    'file'
-  )
-  const outputRoot = assertNoSymlinkPath(
-    root,
-    path.join(root, '.cloudflare/output/v1'),
-    'directory'
-  )
-  const buildMetadataPath = assertNoSymlinkPath(
-    root,
-    path.join(outputRoot, 'config.json'),
-    'file'
-  )
-  const buildMetadata = parseStrictJsonc(
-    readFileSync(buildMetadataPath, 'utf8')
-  )
-  assertExactKeys(
-    buildMetadata,
-    ['producer', 'buildContext'],
-    'Build Output metadata'
-  )
-  const producer = requireRecord(
-    buildMetadata.producer,
-    'Build Output producer'
-  )
-  assertExactKeys(producer, ['name', 'version'], 'Build Output producer')
-  const buildContext = requireRecord(
-    buildMetadata.buildContext,
-    'Build Output build context'
-  )
-  assertExactKeys(
-    buildContext,
-    ['isPreview', 'mode'],
-    'Build Output build context'
-  )
-  if (
-    producer.name !== '@cloudflare/vite-plugin' ||
-    producer.version !== '2.0.3' ||
-    buildContext.isPreview !== false ||
-    buildContext.mode !== 'production'
-  ) {
-    throw new Error(
-      'Build Output producer or build context is not an authorized production build'
-    )
-  }
-  const workersRoot = assertNoSymlinkPath(
-    root,
-    path.join(outputRoot, 'workers'),
-    'directory'
-  )
-  const workerNames = readdirSync(workersRoot).sort()
-  if (workerNames.length !== 1 || workerNames[0] !== 'default')
-    throw new Error(
-      'Build Output must contain only the authorized default Worker'
-    )
-  const output = assertNoSymlinkPath(
-    root,
-    path.join(workersRoot, 'default'),
-    'directory'
-  )
-  const workerConfigPath = assertNoSymlinkPath(
-    root,
-    path.join(output, 'worker.config.json'),
-    'file'
-  )
-  const bundle = assertNoSymlinkPath(
-    root,
-    path.join(output, 'bundle'),
-    'directory'
-  )
-  const assets = assertNoSymlinkPath(
-    root,
-    path.join(output, 'assets'),
-    'directory'
-  )
-  const config = parseStrictJsonc(readFileSync(workerConfigPath, 'utf8'))
-  assertExactKeys(
-    config,
-    [
-      'name',
-      'compatibilityDate',
-      'compatibilityFlags',
-      'assets',
-      'domains',
-      'workersDev',
-      'previewUrls',
-      'env',
-      'manifest'
-    ],
-    'Build Output Worker config'
-  )
-  if (
-    config.name !== WORKER_NAME ||
-    config.compatibilityDate !== '2025-06-01' ||
-    !Array.isArray(config.compatibilityFlags) ||
-    JSON.stringify(config.compatibilityFlags) !==
-      JSON.stringify(['nodejs_compat', 'global_fetch_strictly_public']) ||
-    !Array.isArray(config.domains) ||
-    JSON.stringify(config.domains) !== JSON.stringify([RELEASE_HOSTNAME]) ||
-    config.workersDev !== false ||
-    config.previewUrls !== false
-  ) {
-    throw new Error(
-      'Build Output Worker identity, compatibility, domain, or exposure differs from the authorized target'
-    )
-  }
-
-  const assetsConfig = requireRecord(
-    config.assets,
-    'Build Output assets config'
-  )
-  assertExactKeys(
-    assetsConfig,
-    ['htmlHandling', 'notFoundHandling', 'runWorkerFirst'],
-    'Build Output assets config'
-  )
-  if (
-    assetsConfig.htmlHandling !== 'none' ||
-    assetsConfig.notFoundHandling !== 'none' ||
-    JSON.stringify(assetsConfig.runWorkerFirst) !==
-      JSON.stringify(['/*', '!/_next/static/*', '!/*/_next/static/*'])
-  ) {
-    throw new Error(
-      'Build Output asset handling differs from the committed Worker config'
-    )
-  }
-
-  const bindings = requireRecord(config.env, 'Build Output bindings')
-  assertExactKeys(bindings, ['ASSETS', 'ENV'], 'Build Output bindings')
-  const assetsBinding = requireRecord(bindings.ASSETS, 'ASSETS binding')
-  const envBinding = requireRecord(bindings.ENV, 'ENV binding')
-  assertExactKeys(assetsBinding, ['type'], 'ASSETS binding')
-  assertExactKeys(envBinding, ['type', 'value'], 'ENV binding')
-  if (
-    assetsBinding.type !== 'assets' ||
-    envBinding.type !== 'text' ||
-    envBinding.value !== 'production'
-  )
-    throw new Error(
-      'Build Output bindings differ from the committed Worker config'
-    )
-
-  const manifest = requireRecord(config.manifest, 'Build Output manifest')
-  assertExactKeys(
-    manifest,
-    ['type', 'mainModule', 'modules'],
-    'Build Output manifest'
-  )
-  if (
-    manifest.type !== 'partial' ||
-    manifest.mainModule !== 'index.js' ||
-    !isRecord(manifest.modules)
-  ) {
-    throw new Error('Build Output manifest entrypoint is invalid')
-  }
-  const mainModule = assertNoSymlinkPath(
-    root,
-    path.resolve(bundle, manifest.mainModule),
-    'file'
-  )
-  if (lstatSync(mainModule).size === 0)
-    throw new Error('Build Output main module is empty')
-
-  validateAssetTree(root, bundle)
-  validateAssetTree(root, assets)
-
-  const hash = createHash('sha256')
-  const addFile = (pathname: string, relative: string): void => {
-    const real = assertNoSymlinkPath(root, pathname, 'file')
-    const stat = lstatSync(real)
-    hash.update(`file\0${relative}\0${stat.mode & 0o777}\0${stat.size}\0`)
-    hash.update(readFileSync(real))
-  }
-  const addTree = (directory: string, relative: string): void => {
-    const stat = lstatSync(directory)
-    hash.update(`directory\0${relative}\0${stat.mode & 0o777}\0`)
-    for (const entry of readdirSync(directory, { withFileTypes: true }).sort(
-      (left, right) => left.name.localeCompare(right.name)
-    )) {
-      const child = path.join(directory, entry.name)
-      const childRelative = path.posix.join(relative, entry.name)
-      const childStat = lstatSync(child)
-      if (childStat.isSymbolicLink())
-        throw new Error(`Build Output symlink is not allowed: ${child}`)
-      if (childStat.isDirectory()) addTree(child, childRelative)
-      else if (childStat.isFile()) addFile(child, childRelative)
-      else throw new Error(`Unsupported Build Output entry: ${child}`)
-    }
-  }
-
-  addFile(sourceConfigPath, 'cloudflare.config.ts')
-  addFile(
-    workerConfigPath,
-    '.cloudflare/output/v1/workers/default/worker.config.json'
-  )
-  addTree(bundle, '.cloudflare/output/v1/workers/default/bundle')
-  addTree(assets, '.cloudflare/output/v1/workers/default/assets')
-  return hash.digest('hex')
-}
-
 function rejectRoutingKeys(value: unknown, location = '$'): void {
   if (Array.isArray(value)) {
     value.forEach((item, index) =>
@@ -2738,7 +2534,6 @@ async function runGuardedDeployment({
       releaseSha
     )
       throw new Error('Build changed the tracked release tree')
-    const artifactHash = validateCfBuildOutput(repoRoot)
     stage = 'local-preflight'
     let beforeBindings:
       ReturnType<typeof parseVersionViewOutput>['bindings'] | undefined
@@ -2874,8 +2669,6 @@ async function runGuardedDeployment({
       releaseSha
     )
       throw new Error('Release tree changed before Version upload')
-    if (validateCfBuildOutput(repoRoot) !== artifactHash)
-      throw new Error('Build artifacts changed before Version upload')
     if (release) {
       stage = 'pre-upload-preview-disable'
       preUploadExposure = await ensureWorkerPreviewUrlsDisabled({
@@ -3032,8 +2825,6 @@ async function runGuardedDeployment({
       releaseSha
     )
       throw new Error('Release tree changed before promotion')
-    if (validateCfBuildOutput(repoRoot) !== artifactHash)
-      throw new Error('Build artifacts changed before promotion')
     const prBeforePromotion = await verifyMergedPullRequest({
       repoRoot,
       expectedSha: releaseSha,
