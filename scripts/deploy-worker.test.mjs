@@ -513,87 +513,50 @@ test('production routing read-back binds koh.dev to the expected Worker and zone
     assert.equal(call.options.headers.Authorization, 'Bearer fake-token')
 })
 
-test('version read-back verifies full-SHA annotation and returns binding names only', () => {
-  const message = `kohsweb-worker release ${'a'.repeat(40)}`
-  const version = {
-    id: 'v-123',
-    metadata: { created_on: '2026-11-27T00:00:00.000Z' },
-    annotations: { 'workers/message': message },
+test('version read-back compares only binding names and types, not values', () => {
+  const output = JSON.stringify({
     resources: {
       bindings: [
-        { name: 'ASSETS', type: 'assets' },
-        { name: 'TOKEN', type: 'secret_text', value: 'never return this' }
+        { name: 'TOKEN', type: 'secret_text', value: 'never return this' },
+        { name: 'ASSETS', type: 'assets' }
       ]
     }
-  }
-  const summary = deployment.parseVersionViewOutput(JSON.stringify(version), {
-    versionId: 'v-123',
-    message
   })
-  assert.deepEqual(summary.bindings, [
+  assert.deepEqual(deployment.readVersionBindings(output), [
     { name: 'ASSETS', type: 'assets' },
     { name: 'TOKEN', type: 'secret_text' }
   ])
-  assert.throws(
-    () =>
-      deployment.parseVersionViewOutput(JSON.stringify(version), {
-        versionId: 'v-123',
-        message: 'wrong'
-      }),
-    /annotation|message/i
-  )
-  assert.throws(
-    () =>
-      deployment.parseVersionViewOutput(
-        JSON.stringify({
-          ...version,
-          resources: {
-            bindings: [
-              { name: 'TOKEN', type: 'secret_text' },
-              { name: 'TOKEN', type: 'secret_text' }
-            ]
-          }
-        }),
-        { versionId: 'v-123', message }
-      ),
-    /duplicate|binding/i
-  )
+  assert.throws(() => deployment.readVersionBindings('{}'), /bindings/)
 })
 
 test('deployment status read-back requires the exact version at 100 percent', () => {
-  const message = `kohsweb-worker release ${'a'.repeat(40)}`
   const status = {
     id: 'd-123',
-    created_on: '2026-11-27T00:00:00.000Z',
-    annotations: { 'workers/message': message },
     versions: [{ version_id: 'v-123', percentage: 100 }]
   }
   assert.equal(
     deployment.parseDeploymentStatusOutput(JSON.stringify(status), {
-      versionId: 'v-123',
-      message
+      versionId: 'v-123'
     }).id,
     'd-123'
   )
-  assert.throws(
-    () =>
-      deployment.parseDeploymentStatusOutput(
-        JSON.stringify({
-          ...status,
-          versions: [{ version_id: 'v-123', percentage: 50 }]
-        }),
-        { versionId: 'v-123', message }
-      ),
-    /100|active|version/i
-  )
-  assert.throws(
-    () =>
-      deployment.parseDeploymentStatusOutput(
-        JSON.stringify({ ...status, annotations: {} }),
-        { versionId: 'v-123', message }
-      ),
-    /annotation|message/i
-  )
+  for (const versions of [
+    [{ version_id: 'v-123', percentage: 50 }],
+    [{ version_id: 'v-other', percentage: 100 }],
+    [
+      { version_id: 'v-123', percentage: 100 },
+      { version_id: 'v-other', percentage: 0 }
+    ]
+  ]) {
+    assert.throws(
+      () =>
+        deployment.parseDeploymentStatusOutput(
+          JSON.stringify({ ...status, versions }),
+          { versionId: 'v-123' }
+        ),
+      /100|active|version/i
+    )
+  }
 })
 
 test('cf Version create output contains exactly one canonical Version ID', () => {
@@ -632,12 +595,10 @@ test('cf deployments list read-back selects the active-first exact 100 percent d
   assert.deepEqual(
     deployment.parseDeploymentListOutput(
       JSON.stringify({ deployments: [active, older] }),
-      { versionId: 'v-active', message }
+      { versionId: 'v-active' }
     ),
     {
       id: 'd-active',
-      message,
-      createdOn: active.created_on,
       versions: [{ versionId: 'v-active', percentage: 100 }]
     }
   )
