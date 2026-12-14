@@ -833,10 +833,7 @@ export function workerVersions(
       ['deployments', 'list', '--page', '1', '--per-page', '1'],
       recover
     )
-    return parseDeploymentListOutput(
-      result.stdout,
-      { versionId }
-    )
+    return parseDeploymentListOutput(result.stdout, { versionId })
   }
   const bindings = async (label: string, versionId: string) => {
     const result = await cf(label, ['versions', 'get', versionId])
