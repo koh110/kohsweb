@@ -11,9 +11,9 @@
     "serve": "vite preview",
     "build:worker": "vite build",
     "deploy:merged": "node scripts/deploy-worker.mts --merged-release",
-    "deploy:dry-run": "node scripts/deploy-worker.mts --dry-run",
+    "deploy:dry-run": "cf workers versions create --prebuilt --dry-run --worker kohsweb-worker",
     "test:deploy": "node --test scripts/deploy-worker.test.mjs",
-    "preview": "node node_modules/cf/bin/cf dev"
+    "preview": "cf dev"
   },
   "dependencies": {
     "@types/node": "^26.6.6",
@@ -34,7 +34,6 @@
     "@vitejs/plugin-react": "6.3.1",
     "@vitejs/plugin-rsc": "0.5.37",
     "cf": "1.1.0",
-    "jsonc-parser": "3.3.1",
     "vite": "8.3.8",
     "vite-css-modules": "1.16.1",
     "wrangler": "4.171.0"

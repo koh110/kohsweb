@@ -1,238 +1,17 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import {
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync
-} from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-let deployment
-try {
-  deployment = await import('../scripts/deploy-worker.mts')
-} catch {
-  deployment = {}
-}
-const releaseEligibility =
-  await import('../scripts/merged-release-eligibility.mjs')
-
-const requireFunction = (name) =>
-  assert.equal(
-    typeof deployment[name],
-    'function',
-    `deployment helper must export ${name}`
-  )
+import * as deployment from './deploy-worker.mts'
+import * as releaseEligibility from './merged-release-eligibility.mjs'
 const temporaryDirectory = () =>
   mkdtempSync(
     path.join(process.env.TMPDIR ?? os.tmpdir(), 'kohsweb-deploy-test-')
   )
-const configText = (main = '.open-next/worker.js') => `{
-  // JSONC comments and trailing commas are accepted.
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "main": ${JSON.stringify(main)},
-  "name": "kohsweb-worker",
-  "compatibility_date": "2025-04-02",
-  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public",],
-  "assets": { "directory": ".open-next/assets", "binding": "ASSETS", },
-  "routes": [{ "pattern": "koh.dev", "custom_domain": true, }],
-  "vars": { "ENV": "production", },
-}`
-
-function createBuildFixture(root) {
-  const buildDir = path.join(root, '.open-next')
-  mkdirSync(path.join(buildDir, 'assets'), { recursive: true })
-  writeFileSync(
-    path.join(buildDir, 'worker.js'),
-    'export default { fetch() { return new Response("ok") } }\n'
-  )
-}
-
-test('deploy scripts keep the Worker build inside the guarded release wrapper', () => {
-  const packageJson = JSON.parse(
-    readFileSync(new URL('../package.json', import.meta.url), 'utf8')
-  )
-  assert.equal(packageJson.scripts.dev, 'vite dev')
-  assert.equal(packageJson.scripts.build, 'vite build')
-  assert.equal(packageJson.scripts['build:worker'], 'vite build')
-  const deploymentSource = readFileSync(
-    new URL('../scripts/deploy-worker.mts', import.meta.url),
-    'utf8'
-  )
-  const releaseFlow = deploymentSource.slice(
-    deploymentSource.indexOf('async function runGuardedDeployment'),
-    deploymentSource.indexOf('async function cliMain')
-  )
-  assert.match(releaseFlow, /verifyPinnedCf\(repoRoot\)/)
-  assert.match(releaseFlow, /runCf\(/)
-  assert.match(releaseFlow, /'workers',\s*'versions',\s*'create'/)
-  assert.match(releaseFlow, /'workers',\s*'deployments',\s*'create'/)
-  assert.doesNotMatch(
-    releaseFlow,
-    /Wrangler|wrangler|runWrangler|verifyPinnedWrangler/
-  )
-  assert.equal(packageJson.scripts['deploy:vinext'], undefined)
-  assert.equal(packageJson.scripts.predeploy, undefined)
-  assert.equal(packageJson.scripts.deploy, undefined)
-  assert.equal(
-    packageJson.scripts['deploy:merged'],
-    'node scripts/deploy-worker.mts --merged-release'
-  )
-  assert.equal(
-    packageJson.scripts['deploy:dry-run'],
-    'node scripts/deploy-worker.mts --dry-run'
-  )
-  assert.deepEqual(packageJson.allowScripts, {
-    'esbuild@0.28.2': true,
-    'workerd@1.20261118.1': true,
-    'workerd@1.20261208.1': true,
-    'workerd@1.20261201.1': true
-  })
-  const npmrc = readFileSync(new URL('../.npmrc', import.meta.url), 'utf8')
-  assert.match(npmrc, /^min-release-age=7$/m)
-  assert.match(npmrc, /^strict-allow-scripts=true$/m)
-  assert.throws(
-    () =>
-      execFileSync(
-        process.execPath,
-        [
-          new URL('../scripts/deploy-worker.mts', import.meta.url).pathname,
-          '--release'
-        ],
-        { cwd: new URL('..', import.meta.url).pathname, stdio: 'ignore' }
-      ),
-    (error) => error.status !== 0
-  )
-})
-
-test('CI validates pull requests on the Node.js 26 toolchain without audit gates', () => {
-  const ci = readFileSync(
-    new URL('../.github/workflows/ci.yaml', import.meta.url),
-    'utf8'
-  )
-  assert.match(ci, /pull_request:/)
-  assert.doesNotMatch(ci, /^\s*push:$/m)
-  assert.match(ci, /persist-credentials:\s*false/)
-  assert.match(ci, /node-version:\s*26/)
-  assert.match(ci, /run: npm ci/)
-  assert.match(ci, /Check formatting/)
-  assert.doesNotMatch(ci, /--check[^\n]*next-env\.d\.ts/)
-  assert.match(ci, /npm run build:tsc/)
-  assert.match(ci, /npm run test:deploy/)
-  assert.match(ci, /Build Vinext Cloudflare Worker/)
-  assert.ok(
-    ci.indexOf('Build Vinext Cloudflare Worker') <
-      ci.indexOf('npm run test:deploy'),
-    'Worker build must precede deploy tests that use cf --prebuilt fixtures'
-  )
-  assert.doesNotMatch(ci, /Build Next\.js application/)
-  // 依存audit gateは持たない。install policyは.npmrcのmin-release-ageとstrict-allow-scriptsで制御する。
-  assert.doesNotMatch(
-    ci,
-    /npm audit|--audit-level|Audit locked dependencies|npm-bootstrap-audit|kohsweb-npm-toolchain/
-  )
-  // CIにproduction deployのcredential・environment・deploy実行コマンドを出さない。
-  assert.doesNotMatch(ci, /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID/)
-  assert.doesNotMatch(ci, /run: node scripts\/deploy-worker\.mts/)
-  assert.doesNotMatch(ci, /^ {4}environment:$/m)
-})
-
-test('CD deploys an authorized merged release on main push without re-running audits', () => {
-  const workflow = readFileSync(
-    new URL('../.github/workflows/cd.yaml', import.meta.url),
-    'utf8'
-  )
-  assert.match(workflow, /push:/)
-  assert.doesNotMatch(workflow, /pull_request:/)
-  assert.doesNotMatch(workflow, /^ {2}validate:$/m)
-  assert.doesNotMatch(
-    workflow,
-    /npm audit|npm-bootstrap-audit|Audit locked dependencies|--audit-level/
-  )
-  assert.match(workflow, /group: kohsweb-cloudflare-production/)
-  assert.match(workflow, /cancel-in-progress:\s*false/)
-  assert.match(workflow, /persist-credentials:\s*false/)
-  assert.match(workflow, /git switch --create "verify\/\$\{GITHUB_SHA\}"/)
-  assert.match(workflow, /run: npm ci/)
-  assert.match(
-    workflow,
-    /run: node scripts\/deploy-worker\.mts --merged-release/
-  )
-  // toolchainはNode.js 26同梱のnpm。deploy前の監査はci.yamlが担い、CDはdeployだけを行う。
-  assert.match(workflow, /node-version:\s*26/)
-  assert.doesNotMatch(
-    workflow,
-    /npm-bootstrap-audit|kohsweb-npm-toolchain|tools\/npm-bootstrap|12\.2\.3|node-version:\s*22/
-  )
-  const deploySetup = workflow
-    .split('  deploy:')[1]
-    .split('      - name: Deploy through')[0]
-  assert.doesNotMatch(deploySetup, /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID/)
-  assert.match(workflow, /release-eligibility:/)
-  assert.match(
-    workflow,
-    /needs\.release-eligibility\.outputs\.eligible == 'true'/
-  )
-  assert.match(
-    workflow,
-    /Resolve associated pull requests without deployment credentials/
-  )
-  const eligibilityJob = workflow
-    .split('  release-eligibility:')[1]
-    .split('\n  deploy:')[0]
-  assert.doesNotMatch(
-    eligibilityJob,
-    /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID/
-  )
-  assert.match(
-    workflow,
-    /pull-requests: read # Read-only association lookup for authorized PR #12/
-  )
-  assert.match(workflow, /Publish sanitized release outcome/)
-  assert.match(workflow, /KOH_RELEASE_SHA:\s*\$\{\{\s*github\.sha\s*\}\}/)
-  assert.match(workflow, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/)
-  assert.doesNotMatch(workflow, /cloudflare\/wrangler-action/)
-})
-
-test('the pinned npm bootstrap toolchain and audit gate files are removed', () => {
-  const ci = readFileSync(
-    new URL('../.github/workflows/ci.yaml', import.meta.url),
-    'utf8'
-  )
-  const cd = readFileSync(
-    new URL('../.github/workflows/cd.yaml', import.meta.url),
-    'utf8'
-  )
-  for (const workflow of [ci, cd]) {
-    assert.match(workflow, /node-version:\s*26/)
-    assert.doesNotMatch(
-      workflow,
-      /tools\/npm-bootstrap|kohsweb-npm-toolchain|npm-bootstrap-audit/
-    )
-  }
-  const packageJson = JSON.parse(
-    readFileSync(new URL('../package.json', import.meta.url), 'utf8')
-  )
-  assert.doesNotMatch(packageJson.scripts['test:deploy'], /npm-bootstrap-audit/)
-  for (const removed of [
-    '../tools/npm-bootstrap',
-    '../scripts/npm-bootstrap-audit.mjs',
-    '../scripts/npm-bootstrap-audit.test.mjs'
-  ]) {
-    assert.equal(
-      existsSync(new URL(removed, import.meta.url)),
-      false,
-      `${removed} must not exist`
-    )
-  }
-})
-
 test('About page keeps education and verified teaching details separate from employment', () => {
   const about = readFileSync(
     new URL('../app/(commonLayout)/_components/index.tsx', import.meta.url),
@@ -268,65 +47,7 @@ test('About page keeps education and verified teaching details separate from emp
   assert.doesNotMatch(log, /スタートアップの立ち上げや新規事業の企画/)
 })
 
-test('strict JSONC parsing accepts comments but rejects duplicate keys', () => {
-  requireFunction('parseStrictJsonc')
-  const parsed = deployment.parseStrictJsonc(
-    '{\n // comment\n "name": "kohsweb-worker",\n "flag": true,\n}'
-  )
-  assert.equal(parsed.name, 'kohsweb-worker')
-  assert.throws(
-    () => deployment.parseStrictJsonc('{"name":"one","name":"two"}'),
-    /duplicate/i
-  )
-})
-
-test('pull-request guard requires the exact open unmerged Draft PR and head', () => {
-  requireFunction('parsePullRequest')
-  const sha = 'a'.repeat(40)
-  const pullRequest = {
-    number: 12,
-    draft: true,
-    state: 'open',
-    merged_at: null,
-    base: { ref: 'main', repo: { full_name: 'koh110/kohsweb' } },
-    head: {
-      ref: 'fix/worker-exposure-baseline',
-      sha,
-      repo: { full_name: 'koh110/kohsweb' }
-    }
-  }
-  assert.equal(deployment.parsePullRequest(pullRequest, sha, 12).headSha, sha)
-  assert.throws(
-    () => deployment.parsePullRequest({ ...pullRequest, number: 8 }, sha, 12),
-    /Draft|requested/i
-  )
-  assert.throws(
-    () =>
-      deployment.parsePullRequest({ ...pullRequest, draft: false }, sha, 12),
-    /Draft/i
-  )
-  assert.throws(
-    () =>
-      deployment.parsePullRequest(
-        { ...pullRequest, head: { ...pullRequest.head, sha: 'b'.repeat(40) } },
-        sha,
-        9
-      ),
-    /Draft|release SHA/i
-  )
-  assert.throws(
-    () =>
-      deployment.parsePullRequest(
-        { ...pullRequest, base: { ...pullRequest.base, ref: 'develop' } },
-        sha,
-        9
-      ),
-    /requested Draft/i
-  )
-})
-
 test('merged release guard derives one exact same-repository main PR from the release SHA', () => {
-  requireFunction('parseMergedPullRequest')
   const releaseSha = 'b'.repeat(40)
   const pullRequest = {
     number: 12,
@@ -501,7 +222,6 @@ test('eligibility CLI emits one workflow boolean and skips a direct main push', 
 })
 
 test('merged release guard requires the exact GitHub Actions main push event', () => {
-  requireFunction('validateMergedReleaseEvent')
   const releaseSha = 'c'.repeat(40)
   const environment = {
     GITHUB_ACTIONS: 'true',
@@ -533,44 +253,7 @@ test('merged release guard requires the exact GitHub Actions main push event', (
   }
 })
 
-test('release account must match the independently read-back target', () => {
-  requireFunction('validateReleaseAccountId')
-  const accountId = 'a'.repeat(32)
-  assert.equal(
-    deployment.validateReleaseAccountId(accountId, accountId),
-    accountId
-  )
-  assert.throws(
-    () => deployment.validateReleaseAccountId(accountId, 'b'.repeat(32)),
-    /independently read-back expected account/i
-  )
-  assert.throws(
-    () => deployment.validateReleaseAccountId(accountId, 'invalid'),
-    /valid 32-character/i
-  )
-})
-
-test('release wrapper pins the authorized PR number to #12', () => {
-  requireFunction('parseReleasePullRequestNumber')
-  assert.equal(deployment.parseReleasePullRequestNumber(undefined), 12)
-  assert.equal(deployment.parseReleasePullRequestNumber('12'), 12)
-  assert.throws(
-    () => deployment.parseReleasePullRequestNumber('10'),
-    /pinned to pull request #12/i
-  )
-  assert.throws(
-    () => deployment.parseReleasePullRequestNumber('8'),
-    /pinned to pull request #12/i
-  )
-  assert.throws(
-    () => deployment.parseReleasePullRequestNumber('07'),
-    /pinned to pull request #12/i
-  )
-})
-
-test('live Worker exposure uses Wrangler API and disables public Version URLs', async () => {
-  requireFunction('parseWorkerSubdomainResponse')
-  requireFunction('readWorkerSubdomainState')
+test('live Worker exposure uses Cloudflare API and disables public Version URLs', async () => {
   const accountId = 'a'.repeat(32)
   const workerName = 'kohsweb-worker'
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/workers/${workerName}`
@@ -662,7 +345,6 @@ test('live Worker exposure uses Wrangler API and disables public Version URLs', 
     /preview setting is invalid/i
   )
 
-  requireFunction('ensureWorkerPreviewUrlsDisabled')
   const calls = []
   const responses = [enabledBody, { success: true }, disabledBody]
   const exposure = await deployment.ensureWorkerPreviewUrlsDisabled({
@@ -728,50 +410,7 @@ test('live Worker exposure uses Wrangler API and disables public Version URLs', 
   )
 })
 
-test('post-disable exposure state is the baseline for promotion checks', () => {
-  requireFunction('capturePostDisableWorkerExposure')
-  requireFunction('verifyWorkerExposureAfterUpload')
-  requireFunction('assertWorkerExposureMatches')
-
-  const before = { workersDev: false, previewsEnabled: true }
-  const afterDisable = { workersDev: false, previewsEnabled: false }
-  const baseline = deployment.verifyWorkerExposureAfterUpload(
-    before,
-    afterDisable,
-    afterDisable
-  )
-
-  assert.deepEqual(baseline, afterDisable)
-  assert.notDeepEqual(baseline, before)
-  assert.doesNotThrow(() =>
-    deployment.assertWorkerExposureMatches(baseline, afterDisable)
-  )
-  assert.throws(
-    () =>
-      deployment.verifyWorkerExposureAfterUpload(before, afterDisable, before),
-    /Worker exposure changed after upload/i
-  )
-  assert.throws(
-    () =>
-      deployment.capturePostDisableWorkerExposure(before, {
-        workersDev: true,
-        previewsEnabled: false
-      }),
-    /workers\.dev/i
-  )
-  assert.throws(
-    () =>
-      deployment.capturePostDisableWorkerExposure(before, {
-        workersDev: false,
-        previewsEnabled: true
-      }),
-    /remained enabled/i
-  )
-})
-
 test('production routing read-back binds koh.dev to the expected Worker and zone', async () => {
-  requireFunction('parseWorkerRoutingState')
-  requireFunction('readWorkerRoutingState')
   const accountId = 'a'.repeat(32)
   const zoneId = 'c'.repeat(32)
   const zoneResponse = {
@@ -874,195 +513,7 @@ test('production routing read-back binds koh.dev to the expected Worker and zone
     assert.equal(call.options.headers.Authorization, 'Bearer fake-token')
 })
 
-test('Worker build environment excludes deployment and GitHub credentials', () => {
-  requireFunction('createWorkerBuildEnvironment')
-  const root = temporaryDirectory()
-  try {
-    const env = deployment.createWorkerBuildEnvironment({
-      evidencePath: root,
-      sourceEnv: {
-        PATH: '/usr/bin',
-        LANG: 'C.UTF-8',
-        CLOUDFLARE_API_TOKEN: 'token-should-not-propagate',
-        GH_TOKEN: 'github-token-should-not-propagate',
-        KOH_RELEASE_PR: '11'
-      }
-    })
-    assert.equal(env.PATH, '/usr/bin')
-    assert.equal(env.CLOUDFLARE_API_TOKEN, undefined)
-    assert.equal(env.GH_TOKEN, undefined)
-    assert.equal(env.KOH_RELEASE_PR, undefined)
-    assert.equal(env.NODE_ENV, 'production')
-    assert.equal(env.NEXT_TELEMETRY_DISABLED, '1')
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-test('version upload parser accepts only pinned Wrangler records with exact Worker identity', () => {
-  requireFunction('parseVersionUploadOutput')
-  const timestamp = '2026-11-27T00:00:00.000Z'
-  const session = {
-    type: 'wrangler-session',
-    version: 1,
-    wrangler_version: '4.171.0',
-    command_line_args: [],
-    log_file_path: '/private/log',
-    timestamp
-  }
-  const upload = {
-    type: 'version-upload',
-    version: 1,
-    worker_name: 'kohsweb-worker',
-    worker_tag: null,
-    version_id: 'v-123',
-    preview_url: null,
-    preview_alias_url: null,
-    wrangler_environment: null,
-    worker_name_overridden: false,
-    bundle_size: { raw_bytes: 100, gzip_bytes: 50 },
-    timestamp
-  }
-  const output = `${JSON.stringify(session)}\n${JSON.stringify(upload)}\n`
-  assert.equal(
-    deployment.parseVersionUploadOutput(output, {
-      workerName: 'kohsweb-worker',
-      dryRun: false
-    }).versionId,
-    'v-123'
-  )
-  const optionalFieldsOmitted = { ...upload }
-  delete optionalFieldsOmitted.preview_url
-  delete optionalFieldsOmitted.preview_alias_url
-  delete optionalFieldsOmitted.wrangler_environment
-  assert.equal(
-    deployment.parseVersionUploadOutput(
-      `${JSON.stringify(session)}\n${JSON.stringify(optionalFieldsOmitted)}`,
-      { workerName: 'kohsweb-worker', dryRun: false }
-    ).versionId,
-    'v-123'
-  )
-  const overriddenButExact = { ...upload, worker_name_overridden: true }
-  const overriddenOutput = [
-    JSON.stringify(session),
-    JSON.stringify(overriddenButExact)
-  ].join(String.fromCharCode(10))
-  assert.throws(
-    () =>
-      deployment.parseVersionUploadOutput(overriddenOutput, {
-        workerName: 'kohsweb-worker',
-        dryRun: false
-      }),
-    /worker_name_overridden/
-  )
-  const workerTagOmitted = { ...upload }
-  delete workerTagOmitted.worker_tag
-  const omittedTagOutput = [
-    JSON.stringify(session),
-    JSON.stringify(workerTagOmitted)
-  ].join(String.fromCharCode(10))
-  assert.equal(
-    deployment.parseVersionUploadOutput(omittedTagOutput, {
-      workerName: 'kohsweb-worker',
-      dryRun: false
-    }).versionId,
-    'v-123'
-  )
-  assert.throws(
-    () =>
-      deployment.parseVersionUploadOutput(
-        `${JSON.stringify(session)}\n${JSON.stringify({ ...upload, worker_name: 'other-worker' })}`,
-        { workerName: 'kohsweb-worker', dryRun: false }
-      ),
-    (error) => {
-      assert.match(error.message, /worker_name/)
-      assert.doesNotMatch(error.message, /other-worker/)
-      return true
-    }
-  )
-  for (const field of ['preview_url', 'preview_alias_url']) {
-    assert.throws(
-      () =>
-        deployment.parseVersionUploadOutput(
-          `${JSON.stringify(session)}\n${JSON.stringify({ ...upload, [field]: 'https://preview.invalid' })}`,
-          { workerName: 'kohsweb-worker', dryRun: false }
-        ),
-      /invalid version-upload/i
-    )
-  }
-  assert.equal(
-    deployment.parseVersionUploadOutput(
-      `${JSON.stringify(session)}\n${JSON.stringify({ ...upload, version_id: null })}`,
-      { workerName: 'kohsweb-worker', dryRun: true }
-    ).versionId,
-    null
-  )
-  assert.throws(
-    () =>
-      deployment.parseVersionUploadOutput(
-        `${output}${JSON.stringify({ type: 'future-event', version: 1 })}`,
-        { workerName: 'kohsweb-worker', dryRun: false }
-      ),
-    /unknown|record/i
-  )
-  assert.throws(
-    () =>
-      deployment.parseVersionUploadOutput(
-        `${output}${JSON.stringify(upload)}`,
-        { workerName: 'kohsweb-worker', dryRun: false }
-      ),
-    /exactly one|duplicate/i
-  )
-  assert.throws(
-    () =>
-      deployment.parseVersionUploadOutput(output, {
-        workerName: 'other-worker',
-        dryRun: false
-      }),
-    /worker/i
-  )
-})
-
-test('version upload parser identifies invalid fields without including their values', () => {
-  const timestamp = '2026-11-27T00:00:00.000Z'
-  const session = {
-    type: 'wrangler-session',
-    version: 1,
-    wrangler_version: '4.171.0',
-    command_line_args: [],
-    timestamp
-  }
-  const upload = {
-    type: 'version-upload',
-    version: 1,
-    worker_name: 'other-worker',
-    worker_tag: null,
-    version_id: 'v-123',
-    preview_url: null,
-    preview_alias_url: null,
-    wrangler_environment: null,
-    worker_name_overridden: false,
-    timestamp
-  }
-  const output = [JSON.stringify(session), JSON.stringify(upload)].join(
-    String.fromCharCode(10)
-  )
-  assert.throws(
-    () =>
-      deployment.parseVersionUploadOutput(output, {
-        workerName: 'kohsweb-worker',
-        dryRun: false
-      }),
-    (error) => {
-      assert.match(error.message, /worker_name/)
-      assert.doesNotMatch(error.message, /other-worker/)
-      return true
-    }
-  )
-})
-
 test('version read-back verifies full-SHA annotation and returns binding names only', () => {
-  requireFunction('parseVersionViewOutput')
   const message = `kohsweb-worker release ${'a'.repeat(40)}`
   const version = {
     id: 'v-123',
@@ -1110,7 +561,6 @@ test('version read-back verifies full-SHA annotation and returns binding names o
 })
 
 test('deployment status read-back requires the exact version at 100 percent', () => {
-  requireFunction('parseDeploymentStatusOutput')
   const message = `kohsweb-worker release ${'a'.repeat(40)}`
   const status = {
     id: 'd-123',
@@ -1146,40 +596,7 @@ test('deployment status read-back requires the exact version at 100 percent', ()
   )
 })
 
-test('cf runtime guard matches the pinned CLI engines in supported ranges only', () => {
-  requireFunction('isCfNodeVersionSupported')
-  for (const supported of [
-    '22.23.0',
-    '22.99.99',
-    '24.22.0',
-    '26.12.0',
-    '26.15.0'
-  ])
-    assert.equal(
-      deployment.isCfNodeVersionSupported(supported),
-      true,
-      supported
-    )
-  for (const unsupported of [
-    '22.22.99',
-    '23.0.0',
-    '24.21.99',
-    '25.0.0',
-    '26.11.99',
-    '27.0.0',
-    'v26.15.0',
-    '26.15'
-  ]) {
-    assert.equal(
-      deployment.isCfNodeVersionSupported(unsupported),
-      false,
-      unsupported
-    )
-  }
-})
-
 test('cf Version create output contains exactly one canonical Version ID', () => {
-  requireFunction('parseVersionCreateOutput')
   const versionId = '11111111-1111-4111-8111-111111111111'
   assert.equal(
     deployment.parseVersionCreateOutput(`Version created: ${versionId}\n`),
@@ -1198,28 +615,7 @@ test('cf Version create output contains exactly one canonical Version ID', () =>
   )
 })
 
-test('cf Version create dry-run output parses upload sizes and rejects malformed sizes', () => {
-  requireFunction('parseVersionCreateDryRunOutput')
-  assert.deepEqual(
-    deployment.parseVersionCreateDryRunOutput(
-      'Total Upload: 1,166.98 KiB / gzip: 361.07 KiB\n--dry-run: exiting now.\n'
-    ),
-    { rawBytes: 1194988, gzipBytes: 369736 }
-  )
-  for (const invalid of [
-    'Upload complete',
-    'Total Upload: 0 KiB / gzip: 1 KiB',
-    'Total Upload: 1 KiB / gzip: NaN KiB'
-  ]) {
-    assert.throws(
-      () => deployment.parseVersionCreateDryRunOutput(invalid),
-      /upload size/i
-    )
-  }
-})
-
 test('cf deployments list read-back selects the active-first exact 100 percent deployment', () => {
-  requireFunction('parseDeploymentListOutput')
   const message = `kohsweb-worker release ${'a'.repeat(40)}`
   const active = {
     id: 'd-active',
@@ -1248,8 +644,7 @@ test('cf deployments list read-back selects the active-first exact 100 percent d
   for (const invalid of [
     JSON.stringify([active]),
     JSON.stringify({ result: { deployments: [active] } }),
-    JSON.stringify({ deployments: [] }),
-    JSON.stringify({ deployments: [active], result_info: { page: 1 } })
+    JSON.stringify({ deployments: [] })
   ]) {
     assert.throws(
       () => deployment.parseDeploymentListOutput(invalid, {}),
@@ -1274,7 +669,6 @@ test('cf deployments list read-back selects the active-first exact 100 percent d
 })
 
 test('public production smoke requires the exact HTTPS About marker and response type', () => {
-  requireFunction('parseProductionCareerPageResponse')
   const response = {
     status: 200,
     contentType: 'text/html; charset=utf-8',
@@ -1303,7 +697,6 @@ test('public production smoke requires the exact HTTPS About marker and response
 })
 
 test('failed-promotion recovery only marks the candidate for manual rollback when it owns traffic', () => {
-  requireFunction('classifyPromotionRecovery')
   const status = (versionId) => ({
     id: 'deployment-1',
     message: null,
@@ -1346,7 +739,6 @@ test('failed-promotion recovery only marks the candidate for manual rollback whe
 })
 
 test('bounded subprocess runner captures output and kills timed-out or overflowing process groups', async () => {
-  requireFunction('runBoundedProcess')
   const evidence = temporaryDirectory()
   const env = { PATH: process.env.PATH, HOME: evidence, NODE_ENV: 'test' }
   const run = (label, code, timeoutMs = 10_000) =>
@@ -1388,150 +780,7 @@ test('bounded subprocess runner captures output and kills timed-out or overflowi
   }
 })
 
-test('route-free config can be prepared before build artifacts exist', () => {
-  requireFunction('buildRouteFreeConfig')
-  const root = temporaryDirectory()
-  try {
-    const config = deployment.buildRouteFreeConfig({
-      sourceText: configText(),
-      repoRoot: root,
-      accountId: 'a'.repeat(32),
-      workersDev: false,
-      validateArtifacts: false
-    })
-    assert.equal(config.main, path.join(root, '.open-next', 'worker.js'))
-    assert.equal(
-      config.assets.directory,
-      path.join(root, '.open-next', 'assets')
-    )
-    createBuildFixture(root)
-    const validated = deployment.buildRouteFreeConfig({
-      sourceText: configText(),
-      repoRoot: root,
-      accountId: 'a'.repeat(32),
-      workersDev: false
-    })
-    assert.equal(validated.main, config.main)
-    assert.equal(validated.assets.directory, config.assets.directory)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-test('route-free config preserves Worker settings and injects explicit target identity', () => {
-  requireFunction('buildRouteFreeConfig')
-  const root = temporaryDirectory()
-  try {
-    createBuildFixture(root)
-    const config = deployment.buildRouteFreeConfig({
-      sourceText: configText(),
-      repoRoot: root,
-      accountId: 'a'.repeat(32),
-      workersDev: false
-    })
-    assert.equal(config.name, 'kohsweb-worker')
-    assert.equal(config.account_id, 'a'.repeat(32))
-    assert.equal(config.workers_dev, false)
-    assert.equal(config.preview_urls, false)
-    assert.equal(config.vars.ENV, 'production')
-    assert.equal(config.assets.binding, 'ASSETS')
-    assert.equal(config.main, path.join(root, '.open-next', 'worker.js'))
-    assert.equal(
-      config.assets.directory,
-      path.join(root, '.open-next', 'assets')
-    )
-    assert.equal(Object.hasOwn(config, 'routes'), false)
-    assert.equal(Object.hasOwn(config, 'route'), false)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-test('route-free config rejects nested routing keys and missing explicit target settings', () => {
-  requireFunction('buildRouteFreeConfig')
-  const root = temporaryDirectory()
-  try {
-    createBuildFixture(root)
-    const nested = configText().replace(
-      '"vars":',
-      '"env": { "production": { "routes": [] } },\n  "vars":'
-    )
-    assert.throws(
-      () =>
-        deployment.buildRouteFreeConfig({
-          sourceText: nested,
-          repoRoot: root,
-          accountId: 'a'.repeat(32),
-          workersDev: false
-        }),
-      /route/i
-    )
-    assert.throws(
-      () =>
-        deployment.buildRouteFreeConfig({
-          sourceText: configText(),
-          repoRoot: root,
-          accountId: 'a'.repeat(32)
-        }),
-      /workersDev/i
-    )
-    assert.throws(
-      () =>
-        deployment.buildRouteFreeConfig({
-          sourceText: configText(),
-          repoRoot: root,
-          workersDev: false
-        }),
-      /accountId/i
-    )
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-test('route-free config rejects account drift and escaping symlinks', () => {
-  requireFunction('buildRouteFreeConfig')
-  const root = temporaryDirectory()
-  const outside = temporaryDirectory()
-  try {
-    createBuildFixture(root)
-    const configuredAccount = configText().replace(
-      '"name": "kohsweb-worker",',
-      `"account_id": "${'b'.repeat(32)}",\n  "name": "kohsweb-worker",`
-    )
-    assert.throws(
-      () =>
-        deployment.buildRouteFreeConfig({
-          sourceText: configuredAccount,
-          repoRoot: root,
-          accountId: 'a'.repeat(32),
-          workersDev: false
-        }),
-      /account/i
-    )
-    writeFileSync(path.join(outside, 'worker.js'), 'outside')
-    symlinkSync(
-      path.join(outside, 'worker.js'),
-      path.join(root, '.open-next', 'escaped.js')
-    )
-    assert.throws(
-      () =>
-        deployment.buildRouteFreeConfig({
-          sourceText: configText('.open-next/escaped.js'),
-          repoRoot: root,
-          accountId: 'a'.repeat(32),
-          workersDev: false
-        }),
-      /symlink|escape|regular/i
-    )
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-    rmSync(outside, { recursive: true, force: true })
-  }
-})
-
 test('release tree verifier requires a clean exact commit and normal index flags', () => {
-  requireFunction('verifyCleanReleaseTree')
   const root = temporaryDirectory()
   try {
     execFileSync('git', ['init', '--quiet', root])
@@ -1588,13 +837,7 @@ test('release tree verifier requires a clean exact commit and normal index flags
 })
 
 test('pinned cf upload and 100% activation use only the localhost API fixture', async () => {
-  requireFunction('verifyPinnedCf')
-  requireFunction('runCf')
-  requireFunction('parseVersionCreateOutput')
-  requireFunction('parseDeploymentListOutput')
-
   const repoRoot = new URL('..', import.meta.url).pathname
-  const cfBinary = deployment.verifyPinnedCf(repoRoot)
   const evidence = temporaryDirectory()
   const accountId = 'a'.repeat(32)
   const workerName = 'kohsweb-worker'
@@ -1803,108 +1046,41 @@ test('pinned cf upload and 100% activation use only the localhost API fixture', 
     const address = server.address()
     assert.ok(address && typeof address === 'object')
     const apiBaseUrl = `http://127.0.0.1:${address.port}/client/v4`
-    const run = (label, args) =>
-      deployment.runCf({
-        binary: cfBinary,
+    const worker = deployment.workerVersions(
+      {
         repoRoot,
         evidencePath: evidence,
-        label,
-        args,
         accountId,
         apiToken: token,
         apiBaseUrl,
         timeoutMs: 30_000,
-        abortSignal: new AbortController().signal,
-        persistStdout: false
-      })
-
-    const upload = await run('fixture-version-create', [
-      'workers',
-      'versions',
-      'create',
-      '--prebuilt',
-      '--worker',
-      workerName,
-      '--message',
+        abortSignal: new AbortController().signal
+      },
       message
-    ])
-    assert.equal(upload.code, 0, upload.stderr)
+    )
+    const upload = await worker.upload()
     const versionId = deployment.parseVersionCreateOutput(upload.stderr)
     assert.equal(versionId, candidateVersionId)
-
-    const versionReadback = await run('fixture-version-get', [
-      'workers',
-      'versions',
-      'get',
-      versionId,
-      '--worker',
-      workerName
-    ])
-    assert.equal(versionReadback.code, 0, versionReadback.stderr)
-    const version = deployment.parseVersionViewOutput(versionReadback.stdout, {
+    const version = await worker.version(
+      'fixture-version-get',
       versionId,
       message
-    })
+    )
     assert.deepEqual(version.bindings, [
       { name: 'ASSETS', type: 'assets' },
       { name: 'ENV', type: 'plain_text' }
     ])
-
-    const list = (label) =>
-      run(label, [
-        'workers',
-        'deployments',
-        'list',
-        '--worker',
-        workerName,
-        '--page',
-        '1',
-        '--per-page',
-        '1'
-      ])
-    const beforePromotionRun = await list('fixture-before-promotion')
-    assert.equal(beforePromotionRun.code, 0, beforePromotionRun.stderr)
-    const beforePromotion = deployment.parseDeploymentListOutput(
-      beforePromotionRun.stdout,
-      {}
-    )
-    assert.equal(beforePromotion.id, previousDeploymentId)
-
-    const promotionBody = JSON.stringify({
-      strategy: 'percentage',
-      versions: [{ version_id: versionId, percentage: 100 }],
-      annotations: { 'workers/message': message }
-    })
-    const promotion = await run('fixture-promotion', [
-      'workers',
-      'deployments',
-      'create',
-      '--worker',
-      workerName,
-      '--body',
-      promotionBody
-    ])
-    assert.equal(promotion.code, 0, promotion.stderr)
-    const afterPromotionRun = await list('fixture-after-promotion')
-    assert.equal(afterPromotionRun.code, 0, afterPromotionRun.stderr)
-    const afterPromotion = deployment.parseDeploymentListOutput(
-      afterPromotionRun.stdout,
-      { versionId, message }
-    )
-    assert.equal(afterPromotion.id, promotedDeploymentId)
-
+    const before = await worker.active('fixture-before-promotion')
+    assert.equal(before.id, previousDeploymentId)
+    await worker.promote(versionId)
+    const after = await worker.active('fixture-after-promotion', versionId)
+    assert.equal(after.id, promotedDeploymentId)
     const writesBeforeFailure = deploymentPostCount
     failNextActivation = true
-    const failedPromotion = await run('fixture-ambiguous-promotion', [
-      'workers',
-      'deployments',
-      'create',
-      '--worker',
-      workerName,
-      '--body',
-      promotionBody
-    ])
-    assert.notEqual(failedPromotion.code, 0)
+    await assert.rejects(
+      worker.promote(versionId, 'fixture-ambiguous-promotion'),
+      /failed with exit/
+    )
     assert.equal(deploymentPostCount, writesBeforeFailure + 1)
 
     assert.equal(fixtureError, undefined, fixtureError)

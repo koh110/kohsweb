@@ -13,8 +13,9 @@ npm run dev
 
 ```sh
 npm run build:tsc
-npm run test:deploy
 npm run build:worker
+npm run deploy:dry-run
+npm run test:deploy
 npm run preview
 ```
 
@@ -22,4 +23,6 @@ npm run preview
 
 ## デプロイ
 
-デプロイは `scripts/deploy-worker.mts` のガードを通す手順に限定します。直接のCLIデプロイは行わず、productionへの反映は承認済みrelease workflowを通してください。`npm run deploy:dry-run` は変更を行わない事前検証用です。
+`npm run deploy:dry-run` は直前のビルドを `cf workers versions create --prebuilt --dry-run` で確認します。Cloudflare の認証情報は不要です。
+
+本番反映は GitHub Actions の `production` 環境だけで行います。現行の対象は main へマージされた PR #12 の正確な SHA に限定されます。認証情報なしでビルドした後、`npm run deploy:merged` が `cf workers versions create --prebuilt` でバージョンを作成します。binding・公開範囲・ドメイン・現行トラフィックとリリース対象を照合後、`cf workers deployments create` で初めてトラフィックを切り替えます。切り替え結果が不明な場合は再実行せず、Actions のリリース記録と実際の配信状態を確認します。
