@@ -1,5 +1,11 @@
 import { createBuilder } from 'vite'
-import { lstatSync, readFileSync, rmSync } from 'node:fs'
+import {
+  chmodSync,
+  lstatSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import path from 'node:path'
 
 const repoRoot = process.cwd()
@@ -56,8 +62,27 @@ async function main() {
       if (error?.code !== 'ENOENT') throw error
     }
 
+    const nextEnvPath = path.join(repoRoot, 'next-env.d.ts')
+    const nextEnvStat = lstatSync(nextEnvPath)
+    if (nextEnvStat.isSymbolicLink() || !nextEnvStat.isFile())
+      throw new Error('next-env.d.ts must be a regular file before build')
+    const nextEnvContents = readFileSync(nextEnvPath)
+    const nextEnvMode = nextEnvStat.mode & 0o777
+
     const builder = await createBuilder()
-    await builder.buildApp()
+    try {
+      await builder.buildApp()
+    } finally {
+      const generatedNextEnvStat = lstatSync(nextEnvPath)
+      if (
+        generatedNextEnvStat.isSymbolicLink() ||
+        !generatedNextEnvStat.isFile()
+      ) {
+        throw new Error('Build changed next-env.d.ts into a non-regular file')
+      }
+      writeFileSync(nextEnvPath, nextEnvContents)
+      chmodSync(nextEnvPath, nextEnvMode)
+    }
     verifyCloudflareOutput()
     console.log(
       'Vinext Cloudflare build complete; verified Worker bundle and assets.'

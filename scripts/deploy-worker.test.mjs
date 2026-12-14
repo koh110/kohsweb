@@ -129,6 +129,11 @@ test('CI validates pull requests on the Node.js 26 toolchain without audit gates
   assert.match(ci, /npm run build:tsc/)
   assert.match(ci, /npm run test:deploy/)
   assert.match(ci, /Build Vinext Cloudflare Worker/)
+  assert.ok(
+    ci.indexOf('Build Vinext Cloudflare Worker') <
+      ci.indexOf('npm run test:deploy'),
+    'Worker build must precede deploy tests that use cf --prebuilt fixtures'
+  )
   assert.doesNotMatch(ci, /Build Next\.js application/)
   // 依存audit gateは持たない。install policyは.npmrcのmin-release-ageとstrict-allow-scriptsで制御する。
   assert.doesNotMatch(
