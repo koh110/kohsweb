@@ -1348,7 +1348,7 @@ if (import.meta.main) {
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   try {
-    if (process.argv.length !== 3 || process.argv[2] !== '--merged-release')
+    if (process.argv.length !== 3 || process.argv[2] !== '--production')
       throw new Error('Use the approved merged-release workflow')
     process.umask(0o077)
     const result = await runGuardedDeployment(abortController.signal)
