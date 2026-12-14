@@ -673,7 +673,7 @@ function createCfEnvironment({
   return env
 }
 
-export async function deployPrebuilt(
+export async function deployStaticAssets(
   context: {
     repoRoot: string
     evidencePath: string
@@ -687,16 +687,14 @@ export async function deployPrebuilt(
   const { repoRoot, evidencePath, timeoutMs, abortSignal } = context
   const result = await runBoundedProcess({
     command: process.execPath,
-    cwd: repoRoot,
+    cwd: path.join(repoRoot, 'deploy'),
     env: createCfEnvironment(context),
     evidencePath,
     label: 'cf-deploy',
     args: [
       path.join(repoRoot, 'node_modules/cf/bin/cf'),
       'deploy',
-      '--prebuilt',
-      '--worker',
-      WORKER_NAME,
+      '../dist/client',
       '--message',
       message
     ],
@@ -1041,7 +1039,7 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
     checkEvidence()
     stage = 'cf-deploy'
     deployAttempted = true
-    await deployPrebuilt({ ...context, accountId, apiToken }, message)
+    await deployStaticAssets({ ...context, accountId, apiToken }, message)
 
     stage = 'post-deploy-read-back'
     assertWorkerExposureMatches(

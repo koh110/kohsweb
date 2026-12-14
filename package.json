@@ -11,9 +11,9 @@
     "serve": "vite preview",
     "build:worker": "vite build",
     "deploy:production": "node scripts/deploy-worker.mts --production",
-    "deploy:dry-run": "cf deploy --prebuilt --dry-run --worker kohsweb-worker",
+    "deploy:dry-run": "cd deploy && cf deploy ../dist/client --dry-run",
     "test:deploy": "node --test scripts/deploy-worker.test.mjs",
-    "preview": "cf dev"
+    "preview": "vite preview --outDir dist/client"
   },
   "dependencies": {
     "@types/node": "^26.6.6",

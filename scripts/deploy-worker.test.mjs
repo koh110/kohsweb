@@ -644,18 +644,19 @@ test('release tree verifier requires a clean exact commit and normal index flags
   }
 })
 
-test('production deploy runs the pinned cf once with the prebuilt bundle', async () => {
+test('production deploy passes only the static export directory to cf', async () => {
   const root = temporaryDirectory()
   try {
     const bin = path.join(root, 'node_modules/cf/bin')
     const evidencePath = path.join(root, 'evidence')
     mkdirSync(bin, { recursive: true })
+    mkdirSync(path.join(root, 'deploy'))
     mkdirSync(evidencePath, { mode: 0o700 })
     writeFileSync(
       path.join(bin, 'cf'),
       "const fs = require('node:fs'); fs.appendFileSync('cf-calls', JSON.stringify(process.argv.slice(2)) + '\\n')"
     )
-    await deployment.deployPrebuilt(
+    await deployment.deployStaticAssets(
       {
         repoRoot: root,
         evidencePath,
@@ -667,20 +668,11 @@ test('production deploy runs the pinned cf once with the prebuilt bundle', async
       'release fixture'
     )
     assert.deepEqual(
-      readFileSync(path.join(root, 'cf-calls'), 'utf8')
+      readFileSync(path.join(root, 'deploy', 'cf-calls'), 'utf8')
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line)),
-      [
-        [
-          'deploy',
-          '--prebuilt',
-          '--worker',
-          'kohsweb-worker',
-          '--message',
-          'release fixture'
-        ]
-      ]
+      [['deploy', '../dist/client', '--message', 'release fixture']]
     )
   } finally {
     rmSync(root, { recursive: true, force: true })

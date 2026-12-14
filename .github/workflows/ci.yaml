@@ -36,12 +36,14 @@ jobs:
         run: npm ci
       # vite build が生成する next-env.d.ts はPrettierの対象外にする。
       - name: Check formatting
-        run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json vite.config.ts cloudflare.config.ts scripts/deploy-worker.mts scripts/deploy-worker.test.mjs scripts/merged-release-eligibility.mjs
+        run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json vite.config.ts next.config.mjs deploy/cloudflare.config.ts scripts/verify-static-export.mjs scripts/deploy-worker.mts scripts/deploy-worker.test.mjs scripts/merged-release-eligibility.mjs
       - name: Typecheck
         run: npm run build:tsc
-      - name: Build Vinext Cloudflare Worker
+      - name: Export static HTML and client assets
         run: npm run build:worker
-      - name: Dry-run the prebuilt Worker deployment
+      - name: Check static pages exist without a server fallback
+        run: node scripts/verify-static-export.mjs
+      - name: Dry-run the assets-only Worker deployment
         run: npm run deploy:dry-run
       - name: Test deployment guards
         run: npm run test:deploy

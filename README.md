@@ -1,6 +1,6 @@
 # kohsweb
 
-Vinextで構築し、Cloudflare Workersで実行するWebサイトです。
+Vinextで静的エクスポートし、Cloudflare Workers Static Assetsで配信するWebサイトです。配信時に実行するWorkerのJavaScriptはありません。
 
 ## ローカル開発
 
@@ -19,10 +19,10 @@ npm run test:deploy
 npm run preview
 ```
 
-`npm run build:worker` はCloudflare Workers用の成果物を `.cloudflare/output/v1` に生成します。`npm run preview` はCloudflareのローカル開発環境で動作を確認します。
+`npm run build:worker` はビルド時にページをレンダリングし、配信対象を `dist/client/` に生成します。`npm run preview` は生成した静的ファイルをローカルで確認します。RSCの依存はビルド用です。
 
 ## デプロイ
 
-`npm run deploy:dry-run` は直前のビルドを `cf deploy --prebuilt --dry-run` で確認します。Cloudflare の認証情報は不要です。
+`npm run deploy:dry-run` は`deploy/` から `cf deploy ../dist/client --dry-run` を実行します。Cloudflare の認証情報は不要です。
 
-本番反映は GitHub Actions の `production` 環境だけで行います。現行の対象は main へマージされた PR #12 の正確な SHA に限定されます。認証情報なしでビルドした後、`npm run deploy:production` が `cf deploy --prebuilt` で既存のビルド出力を公開します。`cloudflare.config.ts` の公開設定と `koh.dev` のルーティングを使用し、反映後は実ページのリリースマーカーを確認します。結果が不明な場合は再実行せず、Actions のリリース記録と実際の配信状態を確認します。
+本番反映は GitHub Actions の `production` 環境だけで行います。現行の対象は main へマージされた PR #12 の正確な SHA に限定されます。認証情報なしでビルドした後、`npm run deploy:production` が `cf deploy ../dist/client` で静的ファイルだけを公開します。`deploy/cloudflare.config.ts` にサーバーのentrypointはありません。`koh.dev` のドメイン設定を維持し、反映後は実ページを確認します。結果が不明な場合は再実行せず、Actions のリリース記録と実際の配信状態を確認します。
