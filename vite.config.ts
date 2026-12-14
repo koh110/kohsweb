@@ -1,21 +1,11 @@
 import { defineConfig } from 'vite'
 import vinext from 'vinext'
-import { cloudflare } from '@cloudflare/vite-plugin'
 import { createHash } from 'node:crypto'
 import { patchCssModules } from 'vite-css-modules'
 import path from 'node:path'
 
 export default defineConfig({
-  plugins: [
-    patchCssModules({ exportMode: 'default' }),
-    vinext(),
-    cloudflare({
-      viteEnvironment: {
-        name: 'rsc',
-        childEnvironments: ['ssr']
-      }
-    })
-  ],
+  plugins: [patchCssModules({ exportMode: 'default' }), vinext()],
   css: {
     modules: {
       generateScopedName(name: string, filename: string) {

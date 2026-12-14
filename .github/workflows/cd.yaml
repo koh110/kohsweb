@@ -76,9 +76,11 @@ jobs:
         run: node --version && npm --version
       - name: Install locked dependencies
         run: npm ci
-      - name: Build Vinext Cloudflare Worker without deployment credentials
+      - name: Export static files without deployment credentials
         run: npm run build:worker
-      - name: Deploy through the merged-release guard
+      - name: Check static pages exist without a server fallback
+        run: node scripts/verify-static-export.mjs
+      - name: Deploy static files through the production guard
         run: npm run deploy:production
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
