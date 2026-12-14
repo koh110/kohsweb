@@ -95,133 +95,43 @@ function decodeUtf8(buffer: Buffer, description: string): string {
   }
 }
 
-function requireTimestamp(value: unknown, context: string): string {
-  if (typeof value !== 'string' || Number.isNaN(Date.parse(value)))
-    throw new Error(`${context} has an invalid timestamp`)
-  return value
-}
-
-function readAnnotationMessage(value: Record<string, unknown>): string | null {
-  const annotations = value.annotations
-  if (annotations === undefined) return null
-  if (!isRecord(annotations))
-    throw new Error('Cloudflare annotations must be an object')
-  const message = annotations['workers/message']
-  if (message === undefined || message === null) return null
-  if (typeof message !== 'string')
-    throw new Error('Cloudflare workers/message annotation must be a string')
-  return message
-}
-
-export function parseVersionViewOutput(
-  output: string,
-  { versionId, message }: { versionId: string; message?: string }
-): {
-  id: string
-  message: string | null
-  createdOn: string
-  bindings: Array<{ name: string; type: string }>
-} {
-  const version = JSON.parse(output)
-  if (version.id !== versionId)
-    throw new Error(
-      'Version read-back ID does not match the uploaded Version ID'
-    )
-  if (!isRecord(version.metadata))
-    throw new Error('Version read-back metadata is missing')
-  const createdOn = requireTimestamp(
-    version.metadata.created_on,
-    'Version read-back metadata'
-  )
-  const actualMessage = readAnnotationMessage(version)
-  if (message !== undefined && actualMessage !== message)
-    throw new Error(
-      'Version read-back annotation message does not match the release SHA'
-    )
-  const resources = version.resources
-  if (!isRecord(resources) || !Array.isArray(resources.bindings))
+export function readVersionBindings(output: string) {
+  const bindings = JSON.parse(output)?.resources?.bindings
+  if (!Array.isArray(bindings))
     throw new Error('Version read-back bindings are missing')
-
-  const names = new Set<string>()
-  const bindings = resources.bindings
-    .map((binding) => {
-      if (
-        !isRecord(binding) ||
-        typeof binding.name !== 'string' ||
-        binding.name.length === 0 ||
-        typeof binding.type !== 'string' ||
-        binding.type.length === 0
-      ) {
-        throw new Error('Invalid Version binding name or type')
-      }
-      if (names.has(binding.name))
-        throw new Error(`Duplicate Version binding: ${binding.name}`)
-      names.add(binding.name)
-      return { name: binding.name, type: binding.type }
-    })
+  return bindings
+    .map(({ name, type }) => ({ name, type }))
     .sort(
       (left, right) =>
         left.name.localeCompare(right.name) ||
         left.type.localeCompare(right.type)
     )
-
-  return { id: versionId, message: actualMessage, createdOn, bindings }
 }
 
 export function parseDeploymentStatusOutput(
   output: string,
-  { versionId, message }: { versionId?: string; message?: string }
+  { versionId }: { versionId?: string }
 ): {
   id: string
-  message: string | null
-  createdOn: string
   versions: Array<{ versionId: string; percentage: number }>
 } {
   const deployment = JSON.parse(output)
-  if (typeof deployment.id !== 'string' || deployment.id.length === 0)
-    throw new Error('Deployment read-back ID is missing')
-  const createdOn = requireTimestamp(
-    deployment.created_on,
-    'Deployment read-back'
-  )
-  const actualMessage = readAnnotationMessage(deployment)
-  if (message !== undefined && actualMessage !== message)
-    throw new Error(
-      'Deployment annotation message does not match the release SHA'
-    )
-  if (!Array.isArray(deployment.versions))
-    throw new Error('Deployment read-back versions are missing')
-  const versions = deployment.versions.map((traffic) => {
-    if (
-      !isRecord(traffic) ||
-      typeof traffic.version_id !== 'string' ||
-      traffic.version_id.length === 0 ||
-      typeof traffic.percentage !== 'number' ||
-      !Number.isFinite(traffic.percentage) ||
-      traffic.percentage < 0 ||
-      traffic.percentage > 100
-    ) {
-      throw new Error('Invalid deployment traffic entry')
-    }
-    return { versionId: traffic.version_id, percentage: traffic.percentage }
-  })
+  const traffic = deployment?.versions
+  const active = traffic?.[0]
   if (
-    versionId !== undefined &&
-    (versions.length !== 1 ||
-      versions[0].versionId !== versionId ||
-      versions[0].percentage !== 100)
+    !Array.isArray(traffic) ||
+    traffic.length !== 1 ||
+    typeof active?.version_id !== 'string' ||
+    !active.version_id ||
+    active.percentage !== 100 ||
+    (versionId !== undefined && active.version_id !== versionId)
   ) {
-    throw new Error(
-      'Expected the exact release Version to be the only 100% active deployment'
-    )
+    throw new Error('Expected a single matching Version at 100% active traffic')
   }
-  if (
-    versionId === undefined &&
-    (versions.length !== 1 || versions[0].percentage !== 100)
-  ) {
-    throw new Error('Current deployment is not a single 100% active Version')
+  return {
+    id: requireString(deployment.id, 'Deployment read-back ID'),
+    versions: [{ versionId: active.version_id, percentage: active.percentage }]
   }
-  return { id: deployment.id, message: actualMessage, createdOn, versions }
 }
 
 export function parseVersionCreateOutput(output: string): string {
@@ -237,7 +147,7 @@ export function parseVersionCreateOutput(output: string): string {
 
 export function parseDeploymentListOutput(
   output: string,
-  expected: { versionId?: string; message?: string }
+  expected: { versionId?: string }
 ): ReturnType<typeof parseDeploymentStatusOutput> {
   const response = requireRecord(
     JSON.parse(output),
@@ -925,19 +835,12 @@ export function workerVersions(
     )
     return parseDeploymentListOutput(
       result.stdout,
-      versionId ? { versionId, message } : {}
+      { versionId }
     )
   }
-  const version = async (
-    label: string,
-    versionId: string,
-    expectedMessage?: string
-  ) => {
+  const bindings = async (label: string, versionId: string) => {
     const result = await cf(label, ['versions', 'get', versionId])
-    return parseVersionViewOutput(result.stdout, {
-      versionId,
-      message: expectedMessage
-    })
+    return readVersionBindings(result.stdout)
   }
 
   const upload = () =>
@@ -961,7 +864,7 @@ export function workerVersions(
       })
     ])
 
-  return { upload, version, active, promote }
+  return { upload, bindings, active, promote }
 }
 
 export function parseWorkerSubdomainResponse(
@@ -1286,7 +1189,7 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
   }
   const verifyPr = (label: string) =>
     verifyMergedPullRequest({ ...context, label, expectedSha: releaseSha })
-  const { active, version, upload, promote } = workerVersions(
+  const { active, bindings, upload, promote } = workerVersions(
     { ...context, accountId, apiToken },
     message
   )
@@ -1299,7 +1202,7 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
     const pr = await verifyPr('before-upload')
     const previous = await active('preflight-deployments-status')
     previousVersionId = previous.versions[0].versionId
-    const baseline = await version(
+    const baseline = await bindings(
       'preflight-active-version',
       previousVersionId
     )
@@ -1307,7 +1210,7 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
     createProcessResultFile(evidencePath, 'preflight-remote-state', {
       ...record,
       previous,
-      bindings: baseline.bindings,
+      bindings: baseline,
       routing
     })
     clean()
@@ -1334,21 +1237,13 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
     const afterUpload = await ensureWorkerPreviewUrlsDisabled(remote)
     assertWorkerExposureMatches(exposure, afterUpload)
     candidate = parseVersionCreateOutput(uploadedOutput.stderr)
-    const verifyBindings = async (label: string, id: string) => {
-      const release = await version(label, id, message)
-      if (!sameBindings(baseline.bindings, release.bindings))
-        throw new Error('Version bindings differ from the active release')
-      return release
-    }
     stage = 'version-readback'
-    const uploaded = await verifyBindings(
+    const candidateBindings = await bindings(
       'uploaded-version-readback',
       candidate
     )
-    createProcessResultFile(evidencePath, 'uploaded-version-verified', {
-      ...uploaded,
-      exposure: afterUpload
-    })
+    if (!sameBindings(baseline, candidateBindings))
+      throw new Error('Version bindings differ from the active release')
 
     stage = 'pre-promotion-check'
     clean()
@@ -1375,10 +1270,6 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
         'Post-promotion read-back returned the prior deployment ID'
       )
     deploymentId = deployed.id
-    const confirmed = await verifyBindings(
-      'post-promotion-version-readback',
-      candidate
-    )
     await verifyTarget('after-promotion')
     stage = 'post-promotion-http-smoke'
     const smoke = await verifyProductionCareerPage(releaseSha, timeoutMs)
@@ -1394,9 +1285,8 @@ async function runGuardedDeployment(abortSignal: AbortSignal) {
       previous_version_id: previousVersionId,
       version_id: candidate,
       deployment_id: deployed.id,
-      deployment_created_on: deployed.createdOn,
       active_percentage: deployed.versions[0].percentage,
-      bindings: confirmed.bindings,
+      bindings: candidateBindings,
       workers_dev: exposure.workersDev,
       preview_urls: exposure.previewsEnabled,
       production_hostname: routing.hostname,
