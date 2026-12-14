@@ -59,15 +59,11 @@ jobs:
       url: https://koh.dev
     permissions:
       contents: read
-      pull-requests: read # Required to read PR metadata for the exact source SHA.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
           persist-credentials: false
-      - name: Create isolated release branch
-        run: git switch --create "verify/${GITHUB_SHA}" "${GITHUB_SHA}"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
@@ -78,26 +74,22 @@ jobs:
         run: npm ci
       - name: Export static files without deployment credentials
         run: npm run build:worker
-      - name: Deploy static files through the production guard
+      - name: Ensure this release is still the main tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "::error::main advanced during build; refusing to deploy an older release."
+            exit 1
+          fi
+      - name: Deploy static files
         run: npm run deploy:production
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-          KOH_RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/kohsweb-release-${{ github.run_id }}-${{ github.run_attempt }}
-          KOH_RELEASE_SHA: ${{ github.sha }}
-      - name: Publish sanitized release outcome
-        if: always()
-        env:
-          KOH_RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/kohsweb-release-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check the live site
         run: |
-          record="$KOH_RELEASE_EVIDENCE_DIR/release-record.json"
-          if [[ -f "$record" ]]; then
-            {
-              printf '## Sanitized production release record\n\n```json\n'
-              jq '.' "$record"
-              printf '\n```\n'
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            printf '## Production release record\n\nNo sanitized release record was created. Check the deployment step logs before any recovery action.\n' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          html="$(curl --fail --silent --show-error --max-time 60 \
+            "https://koh.dev/?deploy-check=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")"
+          grep -Fq '職務経歴' <<< "$html"
