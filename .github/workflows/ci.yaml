@@ -36,7 +36,7 @@ jobs:
         run: npm ci
       # vite build が生成する next-env.d.ts はPrettierの対象外にする。
       - name: Check formatting
-        run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json vite.config.ts next.config.mjs deploy/cloudflare.config.ts scripts/about-page.test.mjs scripts/merged-release-eligibility.mjs scripts/merged-release-eligibility.test.mjs
+        run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json vite.config.ts next.config.mjs deploy/cloudflare.config.ts scripts/merged-release-eligibility.mjs scripts/merged-release-eligibility.test.mjs
       - name: Typecheck
         run: npm run build:tsc
       - name: Export static HTML and client assets
