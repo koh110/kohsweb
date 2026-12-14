@@ -1022,12 +1022,8 @@ test('pinned cf upload and 100% activation use only the localhost API fixture', 
     const upload = await worker.upload()
     const versionId = deployment.parseVersionCreateOutput(upload.stderr)
     assert.equal(versionId, candidateVersionId)
-    const version = await worker.version(
-      'fixture-version-get',
-      versionId,
-      message
-    )
-    assert.deepEqual(version.bindings, [
+    const bindings = await worker.bindings('fixture-version-get', versionId)
+    assert.deepEqual(bindings, [
       { name: 'ASSETS', type: 'assets' },
       { name: 'ENV', type: 'plain_text' }
     ])
