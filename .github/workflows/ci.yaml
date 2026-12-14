@@ -38,7 +38,7 @@ jobs:
         run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json next-env.d.ts vite.config.ts cloudflare.config.ts scripts/build-vinext.mjs scripts/deploy-worker.mts scripts/deploy-worker.test.mjs scripts/merged-release-eligibility.mjs
       - name: Typecheck
         run: npm run build:tsc
-      - name: Test deployment guards
-        run: npm run test:deploy
       - name: Build Vinext Cloudflare Worker
         run: npm run build:worker
+      - name: Test deployment guards
+        run: npm run test:deploy
