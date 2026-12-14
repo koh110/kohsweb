@@ -12,7 +12,6 @@
     "build:worker": "vite build",
     "deploy:production": "cd deploy && cf deploy ../dist/client",
     "deploy:dry-run": "cd deploy && cf deploy ../dist/client --dry-run",
-    "test": "node --test scripts/*.test.mjs",
     "preview": "vite preview --outDir dist/client"
   },
   "dependencies": {

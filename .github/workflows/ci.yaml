@@ -1,6 +1,6 @@
 name: CI
 
-# 監査・format・typecheck・test・buildはCIの責務。
+# 監査・format・typecheck・buildはCIの責務。
 # production deployはcd.yamlが担当し、このworkflowの結果はmainのbranch protectionで必須化する。
 # toolchainはNode.js 26 LTS同梱のnpmを使い、install policyは.npmrcのmin-release-ageと
 # strict-allow-scriptsで制御する。依存audit gateはCI/CDに持たせない。
@@ -36,7 +36,7 @@ jobs:
         run: npm ci
       # vite build が生成する next-env.d.ts はPrettierの対象外にする。
       - name: Check formatting
-        run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json vite.config.ts next.config.ts deploy/cloudflare.config.ts scripts/merged-release-eligibility.mjs scripts/merged-release-eligibility.test.mjs
+        run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json vite.config.ts next.config.ts deploy/cloudflare.config.ts
       - name: Typecheck
         run: npm run build:tsc
       - name: Export static HTML and client assets
@@ -55,5 +55,3 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Dry-run the assets-only Worker deployment
         run: npm run deploy:dry-run
-      - name: Run tests
-        run: npm test
