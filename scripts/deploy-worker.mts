@@ -13,6 +13,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  symlinkSync,
   writeFileSync
 } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -158,6 +159,221 @@ function validateAssetTree(root: string, directory: string): void {
       throw new Error(`Unsupported asset filesystem entry: ${child}`)
     }
   }
+}
+
+function assertExactKeys(
+  value: Record<string, unknown>,
+  expected: string[],
+  context: string
+): void {
+  const actual = Object.keys(value).sort()
+  const wanted = [...expected].sort()
+  if (JSON.stringify(actual) !== JSON.stringify(wanted))
+    throw new Error(`Unexpected ${context} field set`)
+}
+
+export function validateCfBuildOutput(repoRoot: string): string {
+  const root = realpathSync(repoRoot)
+  const sourceConfigPath = assertNoSymlinkPath(
+    root,
+    path.join(root, 'cloudflare.config.ts'),
+    'file'
+  )
+  const outputRoot = assertNoSymlinkPath(
+    root,
+    path.join(root, '.cloudflare/output/v1'),
+    'directory'
+  )
+  const buildMetadataPath = assertNoSymlinkPath(
+    root,
+    path.join(outputRoot, 'config.json'),
+    'file'
+  )
+  const buildMetadata = parseStrictJsonc(
+    readFileSync(buildMetadataPath, 'utf8')
+  )
+  assertExactKeys(
+    buildMetadata,
+    ['producer', 'buildContext'],
+    'Build Output metadata'
+  )
+  const producer = requireRecord(
+    buildMetadata.producer,
+    'Build Output producer'
+  )
+  assertExactKeys(producer, ['name', 'version'], 'Build Output producer')
+  const buildContext = requireRecord(
+    buildMetadata.buildContext,
+    'Build Output build context'
+  )
+  assertExactKeys(
+    buildContext,
+    ['isPreview', 'mode'],
+    'Build Output build context'
+  )
+  if (
+    producer.name !== '@cloudflare/vite-plugin' ||
+    producer.version !== '2.0.3' ||
+    buildContext.isPreview !== false ||
+    buildContext.mode !== 'production'
+  ) {
+    throw new Error(
+      'Build Output producer or build context is not an authorized production build'
+    )
+  }
+  const workersRoot = assertNoSymlinkPath(
+    root,
+    path.join(outputRoot, 'workers'),
+    'directory'
+  )
+  const workerNames = readdirSync(workersRoot).sort()
+  if (workerNames.length !== 1 || workerNames[0] !== 'default')
+    throw new Error(
+      'Build Output must contain only the authorized default Worker'
+    )
+  const output = assertNoSymlinkPath(
+    root,
+    path.join(workersRoot, 'default'),
+    'directory'
+  )
+  const workerConfigPath = assertNoSymlinkPath(
+    root,
+    path.join(output, 'worker.config.json'),
+    'file'
+  )
+  const bundle = assertNoSymlinkPath(
+    root,
+    path.join(output, 'bundle'),
+    'directory'
+  )
+  const assets = assertNoSymlinkPath(
+    root,
+    path.join(output, 'assets'),
+    'directory'
+  )
+  const config = parseStrictJsonc(readFileSync(workerConfigPath, 'utf8'))
+  assertExactKeys(
+    config,
+    [
+      'name',
+      'compatibilityDate',
+      'compatibilityFlags',
+      'assets',
+      'domains',
+      'workersDev',
+      'previewUrls',
+      'env',
+      'manifest'
+    ],
+    'Build Output Worker config'
+  )
+  if (
+    config.name !== WORKER_NAME ||
+    config.compatibilityDate !== '2025-06-01' ||
+    !Array.isArray(config.compatibilityFlags) ||
+    JSON.stringify(config.compatibilityFlags) !==
+      JSON.stringify(['nodejs_compat', 'global_fetch_strictly_public']) ||
+    !Array.isArray(config.domains) ||
+    JSON.stringify(config.domains) !== JSON.stringify([RELEASE_HOSTNAME]) ||
+    config.workersDev !== false ||
+    config.previewUrls !== false
+  ) {
+    throw new Error(
+      'Build Output Worker identity, compatibility, domain, or exposure differs from the authorized target'
+    )
+  }
+
+  const assetsConfig = requireRecord(
+    config.assets,
+    'Build Output assets config'
+  )
+  assertExactKeys(
+    assetsConfig,
+    ['htmlHandling', 'notFoundHandling', 'runWorkerFirst'],
+    'Build Output assets config'
+  )
+  if (
+    assetsConfig.htmlHandling !== 'none' ||
+    assetsConfig.notFoundHandling !== 'none' ||
+    JSON.stringify(assetsConfig.runWorkerFirst) !==
+      JSON.stringify(['/*', '!/_next/static/*', '!/*/_next/static/*'])
+  ) {
+    throw new Error(
+      'Build Output asset handling differs from the committed Worker config'
+    )
+  }
+
+  const bindings = requireRecord(config.env, 'Build Output bindings')
+  assertExactKeys(bindings, ['ASSETS', 'ENV'], 'Build Output bindings')
+  const assetsBinding = requireRecord(bindings.ASSETS, 'ASSETS binding')
+  const envBinding = requireRecord(bindings.ENV, 'ENV binding')
+  assertExactKeys(assetsBinding, ['type'], 'ASSETS binding')
+  assertExactKeys(envBinding, ['type', 'value'], 'ENV binding')
+  if (
+    assetsBinding.type !== 'assets' ||
+    envBinding.type !== 'text' ||
+    envBinding.value !== 'production'
+  )
+    throw new Error(
+      'Build Output bindings differ from the committed Worker config'
+    )
+
+  const manifest = requireRecord(config.manifest, 'Build Output manifest')
+  assertExactKeys(
+    manifest,
+    ['type', 'mainModule', 'modules'],
+    'Build Output manifest'
+  )
+  if (
+    manifest.type !== 'partial' ||
+    manifest.mainModule !== 'index.js' ||
+    !isRecord(manifest.modules)
+  ) {
+    throw new Error('Build Output manifest entrypoint is invalid')
+  }
+  const mainModule = assertNoSymlinkPath(
+    root,
+    path.resolve(bundle, manifest.mainModule),
+    'file'
+  )
+  if (lstatSync(mainModule).size === 0)
+    throw new Error('Build Output main module is empty')
+
+  validateAssetTree(root, bundle)
+  validateAssetTree(root, assets)
+
+  const hash = createHash('sha256')
+  const addFile = (pathname: string, relative: string): void => {
+    const real = assertNoSymlinkPath(root, pathname, 'file')
+    const stat = lstatSync(real)
+    hash.update(`file\0${relative}\0${stat.mode & 0o777}\0${stat.size}\0`)
+    hash.update(readFileSync(real))
+  }
+  const addTree = (directory: string, relative: string): void => {
+    const stat = lstatSync(directory)
+    hash.update(`directory\0${relative}\0${stat.mode & 0o777}\0`)
+    for (const entry of readdirSync(directory, { withFileTypes: true }).sort(
+      (left, right) => left.name.localeCompare(right.name)
+    )) {
+      const child = path.join(directory, entry.name)
+      const childRelative = path.posix.join(relative, entry.name)
+      const childStat = lstatSync(child)
+      if (childStat.isSymbolicLink())
+        throw new Error(`Build Output symlink is not allowed: ${child}`)
+      if (childStat.isDirectory()) addTree(child, childRelative)
+      else if (childStat.isFile()) addFile(child, childRelative)
+      else throw new Error(`Unsupported Build Output entry: ${child}`)
+    }
+  }
+
+  addFile(sourceConfigPath, 'cloudflare.config.ts')
+  addFile(
+    workerConfigPath,
+    '.cloudflare/output/v1/workers/default/worker.config.json'
+  )
+  addTree(bundle, '.cloudflare/output/v1/workers/default/bundle')
+  addTree(assets, '.cloudflare/output/v1/workers/default/assets')
+  return hash.digest('hex')
 }
 
 function rejectRoutingKeys(value: unknown, location = '$'): void {
@@ -416,7 +632,7 @@ export function parseVersionUploadOutput(
       )
       if (
         record.version !== 1 ||
-        record.wrangler_version !== '4.165.0' ||
+        record.wrangler_version !== '4.171.0' ||
         !Array.isArray(record.command_line_args) ||
         !record.command_line_args.every(
           (argument) => typeof argument === 'string'
@@ -663,6 +879,52 @@ export function parseDeploymentStatusOutput(
   return { id: deployment.id, message: actualMessage, createdOn, versions }
 }
 
+export function parseVersionCreateOutput(output: string): string {
+  const matches = output.match(
+    /(?<![0-9a-f])(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f])/gi
+  )
+  if (matches === null || matches.length !== 1)
+    throw new Error(
+      'cf Version create output must contain exactly one Version ID'
+    )
+  return matches[0]
+}
+
+export function parseVersionCreateDryRunOutput(output: string): {
+  rawBytes: number
+  gzipBytes: number
+} {
+  const match =
+    /Total Upload:\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*KiB\s*\/\s*gzip:\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*KiB/i.exec(
+      output
+    )
+  if (match === null)
+    throw new Error('cf Version create dry-run output is missing upload sizes')
+  const rawBytes = Math.round(Number(match[1].replace(/,/g, '')) * 1024)
+  const gzipBytes = Math.round(Number(match[2].replace(/,/g, '')) * 1024)
+  if (
+    !Number.isSafeInteger(rawBytes) ||
+    rawBytes <= 0 ||
+    !Number.isSafeInteger(gzipBytes) ||
+    gzipBytes <= 0
+  ) {
+    throw new Error('cf Version create dry-run output has invalid upload sizes')
+  }
+  return { rawBytes, gzipBytes }
+}
+
+export function parseDeploymentListOutput(
+  output: string,
+  expected: { versionId?: string; message?: string }
+): ReturnType<typeof parseDeploymentStatusOutput> {
+  const response = parseStrictJsonc(output.trim())
+  assertExactKeys(response, ['deployments'], 'cf deployments list response')
+  if (!Array.isArray(response.deployments) || response.deployments.length === 0)
+    throw new Error('cf deployments list response is missing active deployment')
+  const active = requireRecord(response.deployments[0], 'active deployment')
+  return parseDeploymentStatusOutput(JSON.stringify(active), expected)
+}
+
 export function parseProductionCareerPageResponse({
   status,
   contentType,
@@ -727,7 +989,7 @@ const WORKER_NAME = 'kohsweb-worker'
 const REPOSITORY = 'koh110/kohsweb'
 const RELEASE_HOSTNAME = 'koh.dev'
 const RELEASE_PULL_REQUEST_NUMBER = 12
-const WRANGLER_VERSION = '4.165.0'
+const CF_VERSION = '1.1.0'
 const MAX_CHILD_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_CHILD_TIMEOUT_MS = 5 * 60 * 1000
 const MAX_CHILD_TIMEOUT_MS = 10 * 60 * 1000
@@ -746,7 +1008,19 @@ function requireRecord(
   return value
 }
 
-function verifyPinnedWrangler(repoRoot: string): string {
+export function isCfNodeVersionSupported(nodeVersion: string): boolean {
+  const match = /^(22|24|26)\.([0-9]+)\.([0-9]+)$/.exec(nodeVersion)
+  if (match === null) return false
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  return (
+    (major === 22 && minor >= 23) ||
+    (major === 24 && minor >= 22) ||
+    (major === 26 && minor >= 12)
+  )
+}
+
+export function verifyPinnedCf(repoRoot: string): string {
   const packageJson = parseStrictJsonc(
     readFileSync(path.join(repoRoot, 'package.json'), 'utf8')
   )
@@ -759,24 +1033,28 @@ function verifyPinnedWrangler(repoRoot: string): string {
   )
   const scripts = requireRecord(packageJson.scripts, 'package.json scripts')
   const packages = requireRecord(lock.packages, 'package-lock.json packages')
-  const locked = requireRecord(
-    packages['node_modules/wrangler'],
-    'locked Wrangler package'
-  )
+  const locked = requireRecord(packages['node_modules/cf'], 'locked cf package')
   const installed = parseStrictJsonc(
-    readFileSync(
-      path.join(repoRoot, 'node_modules/wrangler/package.json'),
-      'utf8'
-    )
+    readFileSync(path.join(repoRoot, 'node_modules/cf/package.json'), 'utf8')
   )
+  const cfEngines = requireRecord(locked.engines, 'locked cf engines')
+  const installedEngines = requireRecord(
+    installed.engines,
+    'installed cf engines'
+  )
+  const requiredNodeRange = '^22.23.0 || ^24.22.0 || ^26.12.0'
   if (
-    dependencies.wrangler !== WRANGLER_VERSION ||
-    locked.version !== WRANGLER_VERSION ||
-    installed.version !== WRANGLER_VERSION
+    dependencies.cf !== CF_VERSION ||
+    locked.version !== CF_VERSION ||
+    installed.version !== CF_VERSION
   ) {
-    throw new Error(
-      `Wrangler must be pinned and installed at ${WRANGLER_VERSION}`
-    )
+    throw new Error(`cf must be pinned and installed at ${CF_VERSION}`)
+  }
+  if (
+    cfEngines.node !== requiredNodeRange ||
+    installedEngines.node !== requiredNodeRange
+  ) {
+    throw new Error('cf package Node.js engine range does not match the lock')
   }
   if (
     scripts.deploy !== undefined ||
@@ -789,12 +1067,15 @@ function verifyPinnedWrangler(repoRoot: string): string {
     )
   }
 
-  const [major, minor] = process.versions.node.split('.').map(Number)
-  if (major < 22 || (major === 22 && minor < 18))
-    throw new Error('Deployment requires Node.js 22.18 or newer')
-  const entry = path.join(repoRoot, 'node_modules/wrangler/bin/wrangler.js')
-  const resolved = assertNoSymlinkPath(repoRoot, entry, 'file')
-  return resolved
+  if (!isCfNodeVersionSupported(process.versions.node))
+    throw new Error(
+      'Deployment requires a Node.js version supported by the pinned cf CLI (22.23+, 24.22+, or 26.12+)'
+    )
+  return assertNoSymlinkPath(
+    repoRoot,
+    path.join(repoRoot, 'node_modules/cf/bin/cf'),
+    'file'
+  )
 }
 
 interface FileIdentity {
@@ -1637,27 +1918,49 @@ function checkCommandSucceeded(
   }
 }
 
-function createWranglerEnvironment({
+function createCfEnvironment({
   evidencePath,
-  configPath,
-  envFilePath,
-  structuredPath,
   accountId,
-  apiToken
+  apiToken,
+  apiBaseUrl
 }: {
   evidencePath: string
-  configPath: string
-  envFilePath: string
-  structuredPath: string
   accountId: string
   apiToken?: string
+  apiBaseUrl?: string
 }): NodeJS.ProcessEnv {
-  const home = path.join(evidencePath, 'home')
-  const xdg = path.join(evidencePath, 'xdg')
-  const temp = path.join(evidencePath, 'tmp')
+  if (!/^[a-f0-9]{32}$/.test(accountId))
+    throw new Error('A valid Cloudflare account ID is required for cf')
+  if (
+    apiToken !== undefined &&
+    (apiToken.length === 0 || apiToken.startsWith('op://'))
+  )
+    throw new Error('cf requires a resolved Cloudflare API token')
+  if (apiBaseUrl !== undefined) {
+    let parsed: URL
+    try {
+      parsed = new URL(apiBaseUrl)
+    } catch {
+      throw new Error('cf API base URL override must be a loopback URL')
+    }
+    if (
+      parsed.protocol !== 'http:' ||
+      !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname) ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      throw new Error('cf API base URL override must be a loopback HTTP URL')
+    }
+  }
+
+  const home = path.join(evidencePath, 'cf-home')
+  const xdg = path.join(evidencePath, 'cf-xdg')
+  const temp = path.join(evidencePath, 'cf-tmp')
   for (const directory of [home, xdg, temp]) {
     if (!lstatSync(evidencePath).isDirectory())
-      throw new Error('Evidence root changed before Wrangler launch')
+      throw new Error('Evidence root changed before cf launch')
     try {
       createPrivateDirectory(directory)
     } catch (error) {
@@ -1667,8 +1970,9 @@ function createWranglerEnvironment({
         !stat.isDirectory() ||
         stat.isSymbolicLink() ||
         (stat.mode & 0o777) !== 0o700
-      )
-        throw new Error(`Unsafe Wrangler directory: ${directory}`)
+      ) {
+        throw new Error(`Unsafe cf directory: ${directory}`)
+      }
     }
   }
   const env: NodeJS.ProcessEnv = {
@@ -1682,17 +1986,17 @@ function createWranglerEnvironment({
     CI: 'true',
     NODE_ENV: 'production',
     NO_UPDATE_NOTIFIER: '1',
-    WRANGLER_SEND_METRICS: 'false',
-    WRANGLER_OUTPUT_FILE_PATH: structuredPath,
+    DO_NOT_TRACK: '1',
+    NO_PROXY: '*',
+    no_proxy: '*',
     CLOUDFLARE_ACCOUNT_ID: accountId
   }
   if (apiToken !== undefined) env.CLOUDFLARE_API_TOKEN = apiToken
-  if (configPath.length === 0 || envFilePath.length === 0)
-    throw new Error('Wrangler config paths are required')
+  if (apiBaseUrl !== undefined) env.CLOUDFLARE_API_BASE_URL = apiBaseUrl
   return env
 }
 
-async function runWrangler({
+export async function runCf({
   binary,
   repoRoot,
   evidencePath,
@@ -1700,11 +2004,11 @@ async function runWrangler({
   args,
   accountId,
   apiToken,
-  configPath,
-  envFilePath,
+  apiBaseUrl,
   timeoutMs,
   abortSignal,
-  persistStdout = true
+  persistStdout = true,
+  persistStderr = true
 }: {
   binary: string
   repoRoot: string
@@ -1713,28 +2017,25 @@ async function runWrangler({
   args: string[]
   accountId: string
   apiToken?: string
-  configPath: string
-  envFilePath: string
+  apiBaseUrl?: string
   timeoutMs: number
   abortSignal: AbortSignal
   persistStdout?: boolean
+  persistStderr?: boolean
 }): Promise<ProcessResult> {
-  const structuredPath = path.join(
+  if (!/^[a-z0-9-]+$/.test(label))
+    throw new Error('Invalid private evidence label')
+  if (!args.every((argument) => typeof argument === 'string'))
+    throw new Error('cf arguments must be strings')
+  const env = createCfEnvironment({
     evidencePath,
-    `${label}.wrangler-output.jsonl`
-  )
-  const structuredIdentity = writeNoClobber(structuredPath, '')
-  const env = createWranglerEnvironment({
-    evidencePath,
-    configPath,
-    envFilePath,
-    structuredPath,
     accountId,
-    apiToken
+    apiToken,
+    apiBaseUrl
   })
-  const result = await runBoundedProcess({
+  return runBoundedProcess({
     command: process.execPath,
-    args: [binary, ...args, '--config', configPath, '--env-file', envFilePath],
+    args: [binary, ...args],
     cwd: repoRoot,
     env,
     evidencePath,
@@ -1742,14 +2043,8 @@ async function runWrangler({
     timeoutMs,
     abortSignal,
     persistStdout,
-    persistStderr: true
+    persistStderr
   })
-  assertSameIdentity(
-    structuredPath,
-    structuredIdentity,
-    'Wrangler structured output'
-  )
-  return result
 }
 
 export function createWorkerBuildEnvironment({
@@ -1795,11 +2090,11 @@ async function runWorkerBuild({
     cwd: repoRoot,
     env: createWorkerBuildEnvironment({ evidencePath }),
     evidencePath,
-    label: 'open-next-build',
+    label: 'vinext-worker-build',
     timeoutMs,
     abortSignal
   })
-  checkCommandSucceeded(result, 'OpenNext Worker build')
+  checkCommandSucceeded(result, 'Vinext Cloudflare Worker build')
 }
 
 function readStructuredOutput(pathname: string): string {
@@ -2312,8 +2607,6 @@ async function inspectFailedPromotion({
   evidencePath,
   accountId,
   apiToken,
-  configPath,
-  envFilePath,
   timeoutMs,
   previousVersionId,
   candidateVersionId
@@ -2323,23 +2616,29 @@ async function inspectFailedPromotion({
   evidencePath: string
   accountId: string
   apiToken: string
-  configPath: string
-  envFilePath: string
   timeoutMs: number
   previousVersionId: string
   candidateVersionId: string
 }): Promise<Record<string, unknown>> {
   try {
-    const statusRun = await runWrangler({
+    const statusRun = await runCf({
       binary,
       repoRoot,
       evidencePath,
       label: 'failure-recovery-active-deployment-status',
-      args: ['deployments', 'status', '--name', WORKER_NAME, '--json'],
+      args: [
+        'workers',
+        'deployments',
+        'list',
+        '--worker',
+        WORKER_NAME,
+        '--page',
+        '1',
+        '--per-page',
+        '1'
+      ],
       accountId,
       apiToken,
-      configPath,
-      envFilePath,
       timeoutMs: Math.min(timeoutMs, 60_000),
       abortSignal: AbortSignal.timeout(Math.min(timeoutMs, 60_000)),
       persistStdout: false
@@ -2348,7 +2647,7 @@ async function inspectFailedPromotion({
       statusRun,
       'Failure recovery active deployment read-back'
     )
-    const active = parseDeploymentStatusOutput(statusRun.stdout, {})
+    const active = parseDeploymentListOutput(statusRun.stdout, {})
     const decision = classifyPromotionRecovery(
       active,
       previousVersionId,
@@ -2396,11 +2695,9 @@ async function runGuardedDeployment({
     repoRoot,
     expectedSha: inputs.releaseSha
   })
-  const wranglerBinary = verifyPinnedWrangler(repoRoot)
+  const cfBinary = verifyPinnedCf(repoRoot)
   const evidence = createEvidenceDirectory(inputs.evidenceDirectory)
   const evidencePath = evidence.path
-  const configPath = path.join(evidencePath, 'wrangler.jsonc')
-  const envFilePath = path.join(evidencePath, 'empty.env')
   const protectedFiles = new Map<string, FileIdentity>()
   let stage = 'local-preflight'
   let uploadedVersionId: string | undefined
@@ -2410,39 +2707,8 @@ async function runGuardedDeployment({
     ReturnType<typeof parseDeploymentStatusOutput> | undefined
 
   try {
-    const sourceConfig = readFileSync(
-      path.join(repoRoot, 'wrangler.jsonc'),
-      'utf8'
-    )
-    const config = buildRouteFreeConfig({
-      sourceText: sourceConfig,
-      repoRoot,
-      accountId: inputs.accountId,
-      workersDev: inputs.workersDev,
-      validateArtifacts: false
-    })
-    if (
-      config.name !== WORKER_NAME ||
-      config.workers_dev !== inputs.workersDev ||
-      config.preview_urls !== false ||
-      Object.hasOwn(config, 'route') ||
-      Object.hasOwn(config, 'routes')
-    ) {
-      throw new Error(
-        'Generated config does not satisfy the explicit route-free Worker target'
-      )
-    }
-    protectedFiles.set(
-      configPath,
-      writeNoClobber(configPath, `${JSON.stringify(config, null, 2)}\n`)
-    )
-    protectedFiles.set(
-      envFilePath,
-      writeNoClobber(
-        envFilePath,
-        '# Repository .env files are intentionally not loaded.\n'
-      )
-    )
+    if (inputs.workersDev !== false)
+      throw new Error('Production Cloudflare config requires workersDev=false')
     const manifest = {
       repository: REPOSITORY,
       release_sha: releaseSha,
@@ -2472,15 +2738,7 @@ async function runGuardedDeployment({
       releaseSha
     )
       throw new Error('Build changed the tracked release tree')
-    const validatedConfig = buildRouteFreeConfig({
-      sourceText: sourceConfig,
-      repoRoot,
-      accountId: inputs.accountId,
-      workersDev: inputs.workersDev
-    })
-    if (JSON.stringify(validatedConfig) !== JSON.stringify(config))
-      throw new Error('Worker target configuration changed during build')
-    const artifactHash = artifactFingerprint(validatedConfig, repoRoot)
+    const artifactHash = validateCfBuildOutput(repoRoot)
     stage = 'local-preflight'
     let beforeBindings:
       ReturnType<typeof parseVersionViewOutput>['bindings'] | undefined
@@ -2518,16 +2776,24 @@ async function runGuardedDeployment({
         throw new Error('Release tree changed before preflight')
 
       stage = 'remote-preflight'
-      const currentStatusRun = await runWrangler({
-        binary: wranglerBinary,
+      const currentStatusRun = await runCf({
+        binary: cfBinary,
         repoRoot,
         evidencePath,
         label: 'preflight-deployments-status',
-        args: ['deployments', 'status', '--name', WORKER_NAME, '--json'],
+        args: [
+          'workers',
+          'deployments',
+          'list',
+          '--worker',
+          WORKER_NAME,
+          '--page',
+          '1',
+          '--per-page',
+          '1'
+        ],
         accountId: inputs.accountId,
         apiToken: inputs.apiToken,
-        configPath,
-        envFilePath,
         timeoutMs: inputs.timeoutMs,
         abortSignal,
         persistStdout: false
@@ -2536,28 +2802,23 @@ async function runGuardedDeployment({
         currentStatusRun,
         'Pre-upload deployments status read-back'
       )
-      beforeDeployment = parseDeploymentStatusOutput(
-        currentStatusRun.stdout,
-        {}
-      )
+      beforeDeployment = parseDeploymentListOutput(currentStatusRun.stdout, {})
       const currentVersionId = beforeDeployment.versions[0].versionId
-      const currentVersionRun = await runWrangler({
-        binary: wranglerBinary,
+      const currentVersionRun = await runCf({
+        binary: cfBinary,
         repoRoot,
         evidencePath,
         label: 'preflight-active-version',
         args: [
+          'workers',
           'versions',
-          'view',
+          'get',
           currentVersionId,
-          '--name',
-          WORKER_NAME,
-          '--json'
+          '--worker',
+          WORKER_NAME
         ],
         accountId: inputs.accountId,
         apiToken: inputs.apiToken,
-        configPath,
-        envFilePath,
         timeoutMs: inputs.timeoutMs,
         abortSignal,
         persistStdout: false
@@ -2613,7 +2874,7 @@ async function runGuardedDeployment({
       releaseSha
     )
       throw new Error('Release tree changed before Version upload')
-    if (artifactFingerprint(config, repoRoot) !== artifactHash)
+    if (validateCfBuildOutput(repoRoot) !== artifactHash)
       throw new Error('Build artifacts changed before Version upload')
     if (release) {
       stage = 'pre-upload-preview-disable'
@@ -2639,27 +2900,24 @@ async function runGuardedDeployment({
       validateEvidenceTree(evidencePath, evidence.identity, protectedFiles)
     }
     stage = 'version-upload'
-    const uploadRun = await runWrangler({
-      binary: wranglerBinary,
+    const uploadRun = await runCf({
+      binary: cfBinary,
       repoRoot,
       evidencePath,
       label: dryRun ? 'dry-run-upload' : 'version-upload',
       args: [
+        'workers',
         'versions',
-        'upload',
+        'create',
+        '--prebuilt',
         ...(dryRun ? ['--dry-run'] : []),
-        '--strict',
-        '--keep-vars',
-        '--minify',
-        '--name',
+        '--worker',
         WORKER_NAME,
         '--message',
         message
       ],
       accountId: inputs.accountId,
       apiToken: inputs.apiToken,
-      configPath,
-      envFilePath,
       timeoutMs: inputs.timeoutMs,
       abortSignal
     })
@@ -2693,17 +2951,18 @@ async function runGuardedDeployment({
       })
       validateEvidenceTree(evidencePath, evidence.identity, protectedFiles)
     }
-    const uploadOutput = readStructuredOutput(
-      path.join(
-        evidencePath,
-        `${dryRun ? 'dry-run-upload' : 'version-upload'}.wrangler-output.jsonl`
-      )
-    )
     stage = 'version-upload-record-parse'
-    const uploadSummary = parseVersionUploadOutput(uploadOutput, {
-      workerName: WORKER_NAME,
-      dryRun
-    })
+    const uploadSummary = dryRun
+      ? {
+          versionId: null,
+          bundleSize: parseVersionCreateDryRunOutput(
+            `${uploadRun.stdout}\n${uploadRun.stderr}`
+          )
+        }
+      : {
+          versionId: parseVersionCreateOutput(uploadRun.stderr),
+          bundleSize: null
+        }
     if (dryRun) {
       const result = {
         ok: true,
@@ -2729,23 +2988,21 @@ async function runGuardedDeployment({
     if (uploadedVersionId === undefined)
       throw new Error('Version upload returned no remote Version ID')
     stage = 'version-readback'
-    const uploadedVersionRun = await runWrangler({
-      binary: wranglerBinary,
+    const uploadedVersionRun = await runCf({
+      binary: cfBinary,
       repoRoot,
       evidencePath,
       label: 'uploaded-version-readback',
       args: [
+        'workers',
         'versions',
-        'view',
+        'get',
         uploadedVersionId,
-        '--name',
-        WORKER_NAME,
-        '--json'
+        '--worker',
+        WORKER_NAME
       ],
       accountId: inputs.accountId,
       apiToken: inputs.apiToken,
-      configPath,
-      envFilePath,
       timeoutMs: inputs.timeoutMs,
       abortSignal,
       persistStdout: false
@@ -2775,7 +3032,7 @@ async function runGuardedDeployment({
       releaseSha
     )
       throw new Error('Release tree changed before promotion')
-    if (artifactFingerprint(config, repoRoot) !== artifactHash)
+    if (validateCfBuildOutput(repoRoot) !== artifactHash)
       throw new Error('Build artifacts changed before promotion')
     const prBeforePromotion = await verifyMergedPullRequest({
       repoRoot,
@@ -2836,16 +3093,24 @@ async function runGuardedDeployment({
       route_count: routingBeforePromotion.routeCount
     })
 
-    const activeStatusRun = await runWrangler({
-      binary: wranglerBinary,
+    const activeStatusRun = await runCf({
+      binary: cfBinary,
       repoRoot,
       evidencePath,
       label: 'pre-promotion-deployments-status',
-      args: ['deployments', 'status', '--name', WORKER_NAME, '--json'],
+      args: [
+        'workers',
+        'deployments',
+        'list',
+        '--worker',
+        WORKER_NAME,
+        '--page',
+        '1',
+        '--per-page',
+        '1'
+      ],
       accountId: inputs.accountId,
       apiToken: inputs.apiToken,
-      configPath,
-      envFilePath,
       timeoutMs: inputs.timeoutMs,
       abortSignal,
       persistStdout: false
@@ -2854,7 +3119,7 @@ async function runGuardedDeployment({
       activeStatusRun,
       'Pre-promotion deployments status read-back'
     )
-    const currentDeployment = parseDeploymentStatusOutput(
+    const currentDeployment = parseDeploymentListOutput(
       activeStatusRun.stdout,
       {}
     )
@@ -2871,44 +3136,50 @@ async function runGuardedDeployment({
 
     stage = 'promotion-requested'
     promotionAttempted = true
-    const promotionRun = await runWrangler({
-      binary: wranglerBinary,
+    const promotionRun = await runCf({
+      binary: cfBinary,
       repoRoot,
       evidencePath,
       label: 'promote-version',
       args: [
-        'versions',
-        'deploy',
-        '--name',
+        'workers',
+        'deployments',
+        'create',
+        '--worker',
         WORKER_NAME,
-        '--version-id',
-        uploadedVersionId,
-        '--percentage',
-        '100',
-        '--message',
-        message,
-        '--yes'
+        '--body',
+        JSON.stringify({
+          strategy: 'percentage',
+          versions: [{ version_id: uploadedVersionId, percentage: 100 }],
+          annotations: { 'workers/message': message }
+        })
       ],
       accountId: inputs.accountId,
       apiToken: inputs.apiToken,
-      configPath,
-      envFilePath,
       timeoutMs: inputs.timeoutMs,
       abortSignal
     })
     checkCommandSucceeded(promotionRun, 'Version promotion')
 
     stage = 'post-promotion-readback'
-    const statusRun = await runWrangler({
-      binary: wranglerBinary,
+    const statusRun = await runCf({
+      binary: cfBinary,
       repoRoot,
       evidencePath,
       label: 'post-promotion-deployments-status',
-      args: ['deployments', 'status', '--name', WORKER_NAME, '--json'],
+      args: [
+        'workers',
+        'deployments',
+        'list',
+        '--worker',
+        WORKER_NAME,
+        '--page',
+        '1',
+        '--per-page',
+        '1'
+      ],
       accountId: inputs.accountId,
       apiToken: inputs.apiToken,
-      configPath,
-      envFilePath,
       timeoutMs: inputs.timeoutMs,
       abortSignal,
       persistStdout: false
@@ -2917,7 +3188,7 @@ async function runGuardedDeployment({
       statusRun,
       'Post-promotion deployments status read-back'
     )
-    const deployment = parseDeploymentStatusOutput(statusRun.stdout, {
+    const deployment = parseDeploymentListOutput(statusRun.stdout, {
       versionId: uploadedVersionId,
       message
     })
@@ -2927,23 +3198,21 @@ async function runGuardedDeployment({
       )
     deploymentId = deployment.id
 
-    const activeVersionRun = await runWrangler({
-      binary: wranglerBinary,
+    const activeVersionRun = await runCf({
+      binary: cfBinary,
       repoRoot,
       evidencePath,
       label: 'post-promotion-version-readback',
       args: [
+        'workers',
         'versions',
-        'view',
+        'get',
         uploadedVersionId,
-        '--name',
-        WORKER_NAME,
-        '--json'
+        '--worker',
+        WORKER_NAME
       ],
       accountId: inputs.accountId,
       apiToken: inputs.apiToken,
-      configPath,
-      envFilePath,
       timeoutMs: inputs.timeoutMs,
       abortSignal,
       persistStdout: false
@@ -3087,13 +3356,11 @@ async function runGuardedDeployment({
       try {
         validateEvidenceTree(evidencePath, evidence.identity, protectedFiles)
         recovery = await inspectFailedPromotion({
-          binary: wranglerBinary,
+          binary: cfBinary,
           repoRoot,
           evidencePath,
           accountId: inputs.accountId,
           apiToken: inputs.apiToken,
-          configPath,
-          envFilePath,
           timeoutMs: inputs.timeoutMs,
           previousVersionId,
           candidateVersionId: uploadedVersionId

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import {
   existsSync,
   mkdtempSync,
@@ -57,11 +58,31 @@ test('deploy scripts keep the Worker build inside the guarded release wrapper', 
   const packageJson = JSON.parse(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8')
   )
-  assert.equal(packageJson.scripts.predeploy, undefined)
+  assert.equal(packageJson.scripts.dev, 'vite dev')
+  assert.equal(packageJson.scripts.build, 'node scripts/build-vinext.mjs')
   assert.equal(
     packageJson.scripts['build:worker'],
-    'opennextjs-cloudflare build'
+    'node scripts/build-vinext.mjs'
   )
+  const deploymentSource = readFileSync(
+    new URL('../scripts/deploy-worker.mts', import.meta.url),
+    'utf8'
+  )
+  const releaseFlow = deploymentSource.slice(
+    deploymentSource.indexOf('async function runGuardedDeployment'),
+    deploymentSource.indexOf('async function cliMain')
+  )
+  assert.match(releaseFlow, /verifyPinnedCf\(repoRoot\)/)
+  assert.match(releaseFlow, /validateCfBuildOutput\(repoRoot\)/)
+  assert.match(releaseFlow, /runCf\(/)
+  assert.match(releaseFlow, /'workers',\s*'versions',\s*'create'/)
+  assert.match(releaseFlow, /'workers',\s*'deployments',\s*'create'/)
+  assert.doesNotMatch(
+    releaseFlow,
+    /Wrangler|wrangler|runWrangler|verifyPinnedWrangler/
+  )
+  assert.equal(packageJson.scripts['deploy:vinext'], undefined)
+  assert.equal(packageJson.scripts.predeploy, undefined)
   assert.equal(packageJson.scripts.deploy, undefined)
   assert.equal(
     packageJson.scripts['deploy:merged'],
@@ -73,7 +94,9 @@ test('deploy scripts keep the Worker build inside the guarded release wrapper', 
   )
   assert.deepEqual(packageJson.allowScripts, {
     'esbuild@0.28.2': true,
-    'workerd@1.20261118.1': true
+    'workerd@1.20261118.1': true,
+    'workerd@1.20261208.1': true,
+    'workerd@1.20261201.1': true
   })
   const npmrc = readFileSync(new URL('../.npmrc', import.meta.url), 'utf8')
   assert.match(npmrc, /^min-release-age=7$/m)
@@ -105,8 +128,8 @@ test('CI validates pull requests on the Node.js 26 toolchain without audit gates
   assert.match(ci, /Check formatting/)
   assert.match(ci, /npm run build:tsc/)
   assert.match(ci, /npm run test:deploy/)
-  assert.match(ci, /Build Next.js application/)
-  assert.match(ci, /Build Cloudflare Worker/)
+  assert.match(ci, /Build Vinext Cloudflare Worker/)
+  assert.doesNotMatch(ci, /Build Next\.js application/)
   // 依存audit gateは持たない。install policyは.npmrcのmin-release-ageとstrict-allow-scriptsで制御する。
   assert.doesNotMatch(
     ci,
@@ -880,7 +903,7 @@ test('version upload parser accepts only pinned Wrangler records with exact Work
   const session = {
     type: 'wrangler-session',
     version: 1,
-    wrangler_version: '4.165.0',
+    wrangler_version: '4.171.0',
     command_line_args: [],
     log_file_path: '/private/log',
     timestamp
@@ -1003,7 +1026,7 @@ test('version upload parser identifies invalid fields without including their va
   const session = {
     type: 'wrangler-session',
     version: 1,
-    wrangler_version: '4.165.0',
+    wrangler_version: '4.171.0',
     command_line_args: [],
     timestamp
   }
@@ -1118,6 +1141,133 @@ test('deployment status read-back requires the exact version at 100 percent', ()
         { versionId: 'v-123', message }
       ),
     /annotation|message/i
+  )
+})
+
+test('cf runtime guard matches the pinned CLI engines in supported ranges only', () => {
+  requireFunction('isCfNodeVersionSupported')
+  for (const supported of [
+    '22.23.0',
+    '22.99.99',
+    '24.22.0',
+    '26.12.0',
+    '26.15.0'
+  ])
+    assert.equal(
+      deployment.isCfNodeVersionSupported(supported),
+      true,
+      supported
+    )
+  for (const unsupported of [
+    '22.22.99',
+    '23.0.0',
+    '24.21.99',
+    '25.0.0',
+    '26.11.99',
+    '27.0.0',
+    'v26.15.0',
+    '26.15'
+  ]) {
+    assert.equal(
+      deployment.isCfNodeVersionSupported(unsupported),
+      false,
+      unsupported
+    )
+  }
+})
+
+test('cf Version create output contains exactly one canonical Version ID', () => {
+  requireFunction('parseVersionCreateOutput')
+  const versionId = '11111111-1111-4111-8111-111111111111'
+  assert.equal(
+    deployment.parseVersionCreateOutput(`Version created: ${versionId}\n`),
+    versionId
+  )
+  assert.throws(
+    () =>
+      deployment.parseVersionCreateOutput(
+        `Version created: ${versionId}\nAlso: 22222222-2222-4222-8222-222222222222\n`
+      ),
+    /exactly one|Version ID/i
+  )
+  assert.throws(
+    () => deployment.parseVersionCreateOutput('Version created successfully'),
+    /exactly one|Version ID/i
+  )
+})
+
+test('cf Version create dry-run output parses upload sizes and rejects malformed sizes', () => {
+  requireFunction('parseVersionCreateDryRunOutput')
+  assert.deepEqual(
+    deployment.parseVersionCreateDryRunOutput(
+      'Total Upload: 1,166.98 KiB / gzip: 361.07 KiB\n--dry-run: exiting now.\n'
+    ),
+    { rawBytes: 1194988, gzipBytes: 369736 }
+  )
+  for (const invalid of [
+    'Upload complete',
+    'Total Upload: 0 KiB / gzip: 1 KiB',
+    'Total Upload: 1 KiB / gzip: NaN KiB'
+  ]) {
+    assert.throws(
+      () => deployment.parseVersionCreateDryRunOutput(invalid),
+      /upload size/i
+    )
+  }
+})
+
+test('cf deployments list read-back selects the active-first exact 100 percent deployment', () => {
+  requireFunction('parseDeploymentListOutput')
+  const message = `kohsweb-worker release ${'a'.repeat(40)}`
+  const active = {
+    id: 'd-active',
+    created_on: '2026-11-27T00:00:00.000Z',
+    annotations: { 'workers/message': message },
+    versions: [{ version_id: 'v-active', percentage: 100 }]
+  }
+  const older = {
+    id: 'd-old',
+    created_on: '2026-11-26T00:00:00.000Z',
+    annotations: {},
+    versions: [{ version_id: 'v-old', percentage: 100 }]
+  }
+  assert.deepEqual(
+    deployment.parseDeploymentListOutput(
+      JSON.stringify({ deployments: [active, older] }),
+      { versionId: 'v-active', message }
+    ),
+    {
+      id: 'd-active',
+      message,
+      createdOn: active.created_on,
+      versions: [{ versionId: 'v-active', percentage: 100 }]
+    }
+  )
+  for (const invalid of [
+    JSON.stringify([active]),
+    JSON.stringify({ result: { deployments: [active] } }),
+    JSON.stringify({ deployments: [] }),
+    JSON.stringify({ deployments: [active], result_info: { page: 1 } })
+  ]) {
+    assert.throws(
+      () => deployment.parseDeploymentListOutput(invalid, {}),
+      /deployment|field|object/i
+    )
+  }
+  assert.throws(
+    () =>
+      deployment.parseDeploymentListOutput(
+        JSON.stringify({
+          deployments: [
+            {
+              ...active,
+              versions: [{ version_id: 'v-active', percentage: 50 }]
+            }
+          ]
+        }),
+        {}
+      ),
+    /100|active/i
   )
 })
 
@@ -1430,6 +1580,479 @@ test('release tree verifier requires a clean exact commit and normal index flags
         deployment.verifyCleanReleaseTree({ repoRoot: root, expectedSha: sha }),
       /assume|skip|flag/i
     )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('pinned cf upload and 100% activation use only the localhost API fixture', async () => {
+  requireFunction('verifyPinnedCf')
+  requireFunction('runCf')
+  requireFunction('parseVersionCreateOutput')
+  requireFunction('parseDeploymentListOutput')
+
+  const repoRoot = new URL('..', import.meta.url).pathname
+  const cfBinary = deployment.verifyPinnedCf(repoRoot)
+  const evidence = temporaryDirectory()
+  const accountId = 'a'.repeat(32)
+  const workerName = 'kohsweb-worker'
+  const sha = 'c'.repeat(40)
+  const message = `${workerName} release ${sha}`
+  const token = 'synthetic-cf-fixture-token-only'
+  const candidateVersionId = '11111111-1111-4111-8111-111111111111'
+  const previousVersionId = '22222222-2222-4222-8222-222222222222'
+  const previousDeploymentId = '33333333-3333-4333-8333-333333333333'
+  const promotedDeploymentId = '44444444-4444-4444-8444-444444444444'
+  const fixedTime = '2026-12-14T00:00:00.000Z'
+  const apiPrefix = `/client/v4/accounts/${accountId}`
+  const events = []
+  const unexpectedRequests = []
+  let fixtureError
+  let versionPostCount = 0
+  let deploymentPostCount = 0
+  let failNextActivation = false
+  let uploadMetadata
+  let activeDeployment = {
+    id: previousDeploymentId,
+    created_on: fixedTime,
+    annotations: { 'workers/message': `${workerName} prior release` },
+    versions: [{ version_id: previousVersionId, percentage: 100 }]
+  }
+  const json = (response, status, value) => {
+    response.writeHead(status, { 'content-type': 'application/json' })
+    response.end(JSON.stringify(value))
+  }
+  const server = createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url, 'http://127.0.0.1')
+      const chunks = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      const body = Buffer.concat(chunks)
+      events.push({
+        method: request.method,
+        path: url.pathname,
+        search: url.search
+      })
+      assert.equal(request.headers.authorization, `Bearer ${token}`)
+
+      if (
+        request.method === 'GET' &&
+        url.pathname === `${apiPrefix}/workers/services/${workerName}`
+      ) {
+        json(response, 200, {
+          success: true,
+          result: { default_environment: { script: workerName } }
+        })
+        return
+      }
+      if (
+        request.method === 'GET' &&
+        url.pathname === `${apiPrefix}/workers/scripts/${workerName}/secrets`
+      ) {
+        json(response, 200, { success: true, result: [] })
+        return
+      }
+      if (
+        request.method === 'POST' &&
+        url.pathname ===
+          `${apiPrefix}/workers/scripts/${workerName}/assets-upload-session`
+      ) {
+        const session = JSON.parse(body.toString('utf8'))
+        assert.deepEqual(Object.keys(session).sort(), ['manifest'])
+        json(response, 200, {
+          success: true,
+          result: { jwt: 'a.b.c', buckets: [] }
+        })
+        return
+      }
+      if (
+        request.method === 'GET' &&
+        url.pathname === `${apiPrefix}/workers/scripts/${workerName}/settings`
+      ) {
+        json(response, 200, {
+          success: true,
+          result: { preview_urls: false }
+        })
+        return
+      }
+      if (
+        request.method === 'POST' &&
+        url.pathname === `${apiPrefix}/workers/scripts/${workerName}/versions`
+      ) {
+        assert.equal(url.search, '?bindings_inherit=strict')
+        const boundary = /boundary=([^;]+)/.exec(
+          String(request.headers['content-type'])
+        )?.[1]
+        assert.ok(boundary, 'version upload must use multipart metadata')
+        const multipart = body.toString('latin1')
+        const metadataPart = multipart
+          .split(`--${boundary}`)
+          .find((part) => /name="metadata"/.test(part))
+        assert.ok(metadataPart, 'version upload metadata part is required')
+        const divider = metadataPart.indexOf('\r\n\r\n')
+        assert.ok(divider >= 0, 'multipart metadata headers are required')
+        const metadataText = metadataPart
+          .slice(divider + 4)
+          .replace(/\r\n$/, '')
+        uploadMetadata = JSON.parse(metadataText)
+        assert.equal(uploadMetadata.annotations['workers/message'], message)
+        assert.deepEqual(
+          uploadMetadata.bindings
+            .map(({ name, type }) => ({ name, type }))
+            .sort((left, right) => left.name.localeCompare(right.name)),
+          [
+            { name: 'ASSETS', type: 'assets' },
+            { name: 'ENV', type: 'plain_text' }
+          ]
+        )
+        versionPostCount += 1
+        if (versionPostCount === 1) {
+          json(response, 503, { success: false, errors: [{ code: 1000 }] })
+          return
+        }
+        json(response, 200, {
+          success: true,
+          result: {
+            id: candidateVersionId,
+            metadata: { has_preview: false, startup_time_ms: 1 }
+          }
+        })
+        return
+      }
+      if (
+        request.method === 'GET' &&
+        url.pathname ===
+          `${apiPrefix}/workers/workers/${workerName}/versions/${candidateVersionId}`
+      ) {
+        json(response, 200, {
+          success: true,
+          result: {
+            id: candidateVersionId,
+            metadata: { created_on: fixedTime },
+            annotations: { 'workers/message': message },
+            resources: { bindings: uploadMetadata?.bindings ?? [] }
+          }
+        })
+        return
+      }
+      if (
+        request.method === 'GET' &&
+        url.pathname ===
+          `${apiPrefix}/workers/scripts/${workerName}/deployments`
+      ) {
+        json(response, 200, {
+          success: true,
+          result: { deployments: [activeDeployment] },
+          result_info: {
+            page: Number(url.searchParams.get('page') ?? 1),
+            per_page: Number(url.searchParams.get('per_page') ?? 1),
+            count: 1,
+            total_count: 1,
+            total_pages: 1
+          }
+        })
+        return
+      }
+      if (
+        request.method === 'POST' &&
+        url.pathname ===
+          `${apiPrefix}/workers/scripts/${workerName}/deployments`
+      ) {
+        deploymentPostCount += 1
+        const bodyJson = JSON.parse(body.toString('utf8'))
+        assert.deepEqual(Object.keys(bodyJson).sort(), [
+          'annotations',
+          'strategy',
+          'versions'
+        ])
+        assert.equal(bodyJson.strategy, 'percentage')
+        assert.deepEqual(bodyJson.versions, [
+          { version_id: candidateVersionId, percentage: 100 }
+        ])
+        assert.deepEqual(bodyJson.annotations, { 'workers/message': message })
+        if (failNextActivation) {
+          failNextActivation = false
+          json(response, 503, { success: false, errors: [{ code: 1000 }] })
+          return
+        }
+        activeDeployment = {
+          id: promotedDeploymentId,
+          created_on: fixedTime,
+          annotations: { 'workers/message': message },
+          versions: [{ version_id: candidateVersionId, percentage: 100 }]
+        }
+        json(response, 200, { success: true, result: activeDeployment })
+        return
+      }
+
+      unexpectedRequests.push(`${request.method} ${url.pathname}${url.search}`)
+      json(response, 500, { success: false, errors: [{ code: 1001 }] })
+    } catch (error) {
+      fixtureError = error instanceof Error ? error.message : 'fixture failure'
+      json(response, 500, { success: false, errors: [{ code: 1002 }] })
+    }
+  })
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const apiBaseUrl = `http://127.0.0.1:${address.port}/client/v4`
+    const run = (label, args) =>
+      deployment.runCf({
+        binary: cfBinary,
+        repoRoot,
+        evidencePath: evidence,
+        label,
+        args,
+        accountId,
+        apiToken: token,
+        apiBaseUrl,
+        timeoutMs: 30_000,
+        abortSignal: new AbortController().signal,
+        persistStdout: false
+      })
+
+    const upload = await run('fixture-version-create', [
+      'workers',
+      'versions',
+      'create',
+      '--prebuilt',
+      '--worker',
+      workerName,
+      '--message',
+      message
+    ])
+    assert.equal(upload.code, 0, upload.stderr)
+    const versionId = deployment.parseVersionCreateOutput(upload.stderr)
+    assert.equal(versionId, candidateVersionId)
+
+    const versionReadback = await run('fixture-version-get', [
+      'workers',
+      'versions',
+      'get',
+      versionId,
+      '--worker',
+      workerName
+    ])
+    assert.equal(versionReadback.code, 0, versionReadback.stderr)
+    const version = deployment.parseVersionViewOutput(versionReadback.stdout, {
+      versionId,
+      message
+    })
+    assert.deepEqual(version.bindings, [
+      { name: 'ASSETS', type: 'assets' },
+      { name: 'ENV', type: 'plain_text' }
+    ])
+
+    const list = (label) =>
+      run(label, [
+        'workers',
+        'deployments',
+        'list',
+        '--worker',
+        workerName,
+        '--page',
+        '1',
+        '--per-page',
+        '1'
+      ])
+    const beforePromotionRun = await list('fixture-before-promotion')
+    assert.equal(beforePromotionRun.code, 0, beforePromotionRun.stderr)
+    const beforePromotion = deployment.parseDeploymentListOutput(
+      beforePromotionRun.stdout,
+      {}
+    )
+    assert.equal(beforePromotion.id, previousDeploymentId)
+
+    const promotionBody = JSON.stringify({
+      strategy: 'percentage',
+      versions: [{ version_id: versionId, percentage: 100 }],
+      annotations: { 'workers/message': message }
+    })
+    const promotion = await run('fixture-promotion', [
+      'workers',
+      'deployments',
+      'create',
+      '--worker',
+      workerName,
+      '--body',
+      promotionBody
+    ])
+    assert.equal(promotion.code, 0, promotion.stderr)
+    const afterPromotionRun = await list('fixture-after-promotion')
+    assert.equal(afterPromotionRun.code, 0, afterPromotionRun.stderr)
+    const afterPromotion = deployment.parseDeploymentListOutput(
+      afterPromotionRun.stdout,
+      { versionId, message }
+    )
+    assert.equal(afterPromotion.id, promotedDeploymentId)
+
+    const writesBeforeFailure = deploymentPostCount
+    failNextActivation = true
+    const failedPromotion = await run('fixture-ambiguous-promotion', [
+      'workers',
+      'deployments',
+      'create',
+      '--worker',
+      workerName,
+      '--body',
+      promotionBody
+    ])
+    assert.notEqual(failedPromotion.code, 0)
+    assert.equal(deploymentPostCount, writesBeforeFailure + 1)
+
+    assert.equal(fixtureError, undefined, fixtureError)
+    assert.deepEqual(unexpectedRequests, [])
+    assert.equal(
+      versionPostCount,
+      2,
+      'cf retries an inactive version upload once'
+    )
+    assert.equal(deploymentPostCount, 2, 'cf does not retry activation POSTs')
+    const writes = events.filter(({ method }) => method !== 'GET')
+    assert.deepEqual(
+      writes.map(({ method, path, search }) => [method, path, search]),
+      [
+        [
+          'POST',
+          `${apiPrefix}/workers/scripts/${workerName}/assets-upload-session`,
+          ''
+        ],
+        [
+          'POST',
+          `${apiPrefix}/workers/scripts/${workerName}/versions`,
+          '?bindings_inherit=strict'
+        ],
+        [
+          'POST',
+          `${apiPrefix}/workers/scripts/${workerName}/versions`,
+          '?bindings_inherit=strict'
+        ],
+        ['POST', `${apiPrefix}/workers/scripts/${workerName}/deployments`, ''],
+        ['POST', `${apiPrefix}/workers/scripts/${workerName}/deployments`, '']
+      ]
+    )
+    assert.equal(uploadMetadata.annotations['workers/message'], message)
+    assert.deepEqual(Object.keys(uploadMetadata).sort(), [
+      'annotations',
+      'assets',
+      'bindings',
+      'compatibility_date',
+      'compatibility_flags',
+      'keep_bindings',
+      'main_module',
+      'package_dependencies'
+    ])
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    rmSync(evidence, { recursive: true, force: true })
+  }
+})
+
+test('cf Build Output validation binds committed config, exact identity, exposure, bindings, and regular artifacts', () => {
+  requireFunction('validateCfBuildOutput')
+  const root = temporaryDirectory()
+  const outputRoot = path.join(root, '.cloudflare/output/v1')
+  const output = path.join(outputRoot, 'workers/default')
+  const bundle = path.join(output, 'bundle')
+  const assets = path.join(output, 'assets')
+  const buildMetadata = {
+    producer: { name: '@cloudflare/vite-plugin', version: '2.0.3' },
+    buildContext: { isPreview: false, mode: 'production' }
+  }
+  const workerConfig = {
+    name: 'kohsweb-worker',
+    compatibilityDate: '2025-06-01',
+    compatibilityFlags: ['nodejs_compat', 'global_fetch_strictly_public'],
+    assets: {
+      htmlHandling: 'none',
+      notFoundHandling: 'none',
+      runWorkerFirst: ['/*', '!/_next/static/*', '!/*/_next/static/*']
+    },
+    domains: ['koh.dev'],
+    workersDev: false,
+    previewUrls: false,
+    env: {
+      ASSETS: { type: 'assets' },
+      ENV: { type: 'text', value: 'production' }
+    },
+    manifest: { type: 'partial', mainModule: 'index.js', modules: {} }
+  }
+  const writeFixture = (config = workerConfig) => {
+    mkdirSync(bundle, { recursive: true })
+    mkdirSync(assets, { recursive: true })
+    writeFileSync(
+      path.join(root, 'cloudflare.config.ts'),
+      'export default {}\n'
+    )
+    writeFileSync(path.join(bundle, 'index.js'), 'export default {}\n')
+    writeFileSync(path.join(assets, 'index.html'), '<main>fixture</main>\n')
+    writeFileSync(
+      path.join(outputRoot, 'config.json'),
+      JSON.stringify(buildMetadata)
+    )
+    writeFileSync(
+      path.join(output, 'worker.config.json'),
+      JSON.stringify(config)
+    )
+  }
+
+  try {
+    writeFixture()
+    const first = deployment.validateCfBuildOutput(root)
+    assert.match(first, /^[a-f0-9]{64}$/)
+    writeFileSync(
+      path.join(root, 'cloudflare.config.ts'),
+      'export default { worker: true }\n'
+    )
+    assert.notEqual(deployment.validateCfBuildOutput(root), first)
+
+    writeFixture()
+    writeFileSync(
+      path.join(outputRoot, 'config.json'),
+      JSON.stringify({
+        ...buildMetadata,
+        buildContext: { isPreview: true, mode: 'production' }
+      })
+    )
+    assert.throws(
+      () => deployment.validateCfBuildOutput(root),
+      /build|preview/i
+    )
+
+    for (const invalid of [
+      { ...workerConfig, name: 'other-worker' },
+      { ...workerConfig, compatibilityDate: '2025-04-02' },
+      { ...workerConfig, domains: ['other.example'] },
+      { ...workerConfig, workersDev: true },
+      { ...workerConfig, previewUrls: true },
+      {
+        ...workerConfig,
+        env: { ...workerConfig.env, EXTRA: { type: 'text' } }
+      },
+      {
+        ...workerConfig,
+        env: { ...workerConfig.env, ENV: { type: 'text', value: 'other' } }
+      }
+    ]) {
+      writeFixture(invalid)
+      assert.throws(() => deployment.validateCfBuildOutput(root))
+    }
+
+    writeFixture()
+    const outside = temporaryDirectory()
+    writeFileSync(path.join(outside, 'escape.js'), 'outside')
+    rmSync(path.join(bundle, 'index.js'))
+    symlinkSync(path.join(outside, 'escape.js'), path.join(bundle, 'index.js'))
+    assert.throws(
+      () => deployment.validateCfBuildOutput(root),
+      /symlink|regular/i
+    )
+    rmSync(outside, { recursive: true, force: true })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
