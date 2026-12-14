@@ -59,11 +59,8 @@ test('deploy scripts keep the Worker build inside the guarded release wrapper', 
     readFileSync(new URL('../package.json', import.meta.url), 'utf8')
   )
   assert.equal(packageJson.scripts.dev, 'vite dev')
-  assert.equal(packageJson.scripts.build, 'node scripts/build-vinext.mjs')
-  assert.equal(
-    packageJson.scripts['build:worker'],
-    'node scripts/build-vinext.mjs'
-  )
+  assert.equal(packageJson.scripts.build, 'vite build')
+  assert.equal(packageJson.scripts['build:worker'], 'vite build')
   const deploymentSource = readFileSync(
     new URL('../scripts/deploy-worker.mts', import.meta.url),
     'utf8'
@@ -126,6 +123,7 @@ test('CI validates pull requests on the Node.js 26 toolchain without audit gates
   assert.match(ci, /node-version:\s*26/)
   assert.match(ci, /run: npm ci/)
   assert.match(ci, /Check formatting/)
+  assert.doesNotMatch(ci, /--check[^\n]*next-env\.d\.ts/)
   assert.match(ci, /npm run build:tsc/)
   assert.match(ci, /npm run test:deploy/)
   assert.match(ci, /Build Vinext Cloudflare Worker/)
