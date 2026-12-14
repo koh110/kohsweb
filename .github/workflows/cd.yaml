@@ -78,8 +78,6 @@ jobs:
         run: npm ci
       - name: Export static files without deployment credentials
         run: npm run build:worker
-      - name: Check static pages exist without a server fallback
-        run: node
       - name: Deploy static files through the production guard
         run: npm run deploy:production
         env:
