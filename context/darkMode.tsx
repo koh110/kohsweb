@@ -12,7 +12,7 @@ export const DarkModeContext = createContext<
 
 export const DarkModeProvider = ({ children }) => {
   const [darkMode, setDarkMode] = useState(
-    typeof window !== "undefined"
+    typeof window !== 'undefined'
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : false
   )
@@ -23,13 +23,15 @@ export const DarkModeProvider = ({ children }) => {
     } else {
       document.documentElement.setAttribute('data-theme', 'light')
     }
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
-      if (e.matches) {
-        setDarkMode(true)
-      } else {
-        setDarkMode(false)
-      }
-    })
+    window
+      .matchMedia('(prefers-color-scheme: dark)')
+      .addEventListener('change', (e) => {
+        if (e.matches) {
+          setDarkMode(true)
+        } else {
+          setDarkMode(false)
+        }
+      })
   })
 
   return (
