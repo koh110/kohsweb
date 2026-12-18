@@ -34,9 +34,9 @@ jobs:
         run: node --version && npm --version
       - name: Install locked dependencies
         run: npm ci
-      # vite build が生成する next-env.d.ts はPrettierの対象外にする。
+      # vite build が生成する next-env.d.ts は vp fmt の対象外にする。
       - name: Check formatting
-        run: npm exec prettier -- --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json vite.config.ts next.config.ts deploy/cloudflare.config.ts
+        run: npm exec vp -- fmt --check .github/workflows/ci.yaml .github/workflows/cd.yaml package.json tsconfig.json vite.config.ts next.config.ts deploy/cloudflare.config.ts
       - name: Typecheck
         run: npm run build:tsc
       - name: Export static HTML and client assets

@@ -3,16 +3,10 @@
 import { DarkModeProvider } from './darkMode'
 import { HeaderProvider } from './header'
 
-export default function Providers({
-  children,
-}: {
-  children: React.ReactNode;
-}){
+export default function Providers({ children }: { children: React.ReactNode }) {
   return (
     <DarkModeProvider>
-      <HeaderProvider>
-        {children}
-      </HeaderProvider>
+      <HeaderProvider>{children}</HeaderProvider>
     </DarkModeProvider>
   )
 }
